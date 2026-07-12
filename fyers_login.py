@@ -1,24 +1,30 @@
-"""One-time (and roughly fortnightly) Fyers auth bootstrap.
+"""Daily Fyers auth (as smooth as SEBI rules allow).
 
-Fyers access tokens expire daily; refresh tokens last ~15 days. The bot
-auto-refreshes the daily access token on every run (see
-mcxbot/data_providers/fyers.py), so you only need to run THIS script when the
-refresh token itself dies — i.e. after first setup and then every ~15 days
-(the bot's warnings will tell you when).
+Fyers DISABLED programmatic refresh tokens to comply with SEBI, so the daily
+access token can no longer be auto-refreshed by the bot — you must do a quick
+interactive login each day (the human 2FA is the point of the rule). This script
+makes that as painless as possible:
 
-Prerequisites (once, at https://myapi.fyers.in):
-1. Create an app -> note the App ID (like "AB01234-100") and Secret ID.
-2. Set the app's redirect URL to
-   https://trade.fyers.in/api-login/redirect-uri/index.html
-   (or your own; then also set FYERS_REDIRECT_URI in .env).
-3. Put FYERS_APP_ID, FYERS_SECRET_ID and FYERS_PIN in .env.
+  * it AUTO-OPENS the login page in your browser, and
+  * if your app's redirect URI points at localhost, it AUTO-CAPTURES the auth
+    code from the redirect (zero copy-paste) via a tiny local server;
+  * otherwise it falls back to: log in, then paste the redirect URL back here.
+
+Smoothest setup (one-time): at https://myapi.fyers.in set your app's redirect
+URL to  http://127.0.0.1:8790/  and put  FYERS_REDIRECT_URI=http://127.0.0.1:8790/
+in .env. Then every morning is just: double-click the launcher, log in, done.
 
 Usage:
     .venv\\Scripts\\python.exe fyers_login.py
+    (or double-click fyers_login.bat)
 """
 from __future__ import annotations
 
+import http.server
+import socketserver
 import sys
+import time
+import webbrowser
 from datetime import datetime
 from urllib.parse import parse_qs, quote_plus, urlparse
 
@@ -29,6 +35,48 @@ import config
 from mcxbot.data_providers.fyers import app_id_hash, save_token_cache
 
 
+def _is_localhost(uri: str) -> bool:
+    return (urlparse(uri).hostname or "") in ("127.0.0.1", "localhost")
+
+
+def _capture_via_local_server(redirect_uri: str, timeout: int = 300) -> str:
+    """Run a one-shot localhost server that catches the OAuth redirect and
+    returns its auth code. Returns '' if nothing arrives before timeout."""
+    port = urlparse(redirect_uri).port or 80
+    captured: dict[str, str] = {}
+
+    class Handler(http.server.BaseHTTPRequestHandler):
+        def do_GET(self):  # noqa: N802
+            qs = parse_qs(urlparse(self.path).query)
+            code = (qs.get("auth_code") or qs.get("code") or [""])[0]
+            if code:
+                captured["code"] = code
+            self.send_response(200)
+            self.send_header("Content-Type", "text/html; charset=utf-8")
+            self.end_headers()
+            body = ("<h2>MCXBot: Fyers login captured ✓</h2>"
+                    "<p>You can close this tab.</p>") if code else (
+                    "<h2>No auth code in the redirect.</h2>")
+            self.wfile.write(body.encode("utf-8"))
+
+        def log_message(self, *args):  # silence request logging
+            pass
+
+    try:
+        server = socketserver.TCPServer(("127.0.0.1", port), Handler)
+    except OSError as exc:
+        print(f"Could not start local capture server on port {port} ({exc}); "
+              "falling back to manual paste.")
+        return ""
+    server.timeout = 2
+    deadline = time.monotonic() + timeout
+    print(f"Waiting for the Fyers redirect on http://127.0.0.1:{port}/ ...")
+    with server:
+        while "code" not in captured and time.monotonic() < deadline:
+            server.handle_request()   # blocks up to server.timeout each loop
+    return captured.get("code", "")
+
+
 def main() -> int:
     load_dotenv(config.PROJECT_ROOT / ".env")
     creds = config.fyers_settings()
@@ -37,25 +85,32 @@ def main() -> int:
               "at https://myapi.fyers.in and fill them in first.")
         return 1
     if not creds["pin"]:
-        print("WARNING: FYERS_PIN is empty in .env - without it the bot cannot "
-              "auto-refresh the daily access token.")
+        print("WARNING: FYERS_PIN is empty in .env.")
 
     auth_url = (f"{config.FYERS_API_BASE}/generate-authcode"
                 f"?client_id={quote_plus(creds['app_id'])}"
                 f"&redirect_uri={quote_plus(creds['redirect_uri'])}"
                 f"&response_type=code&state=mcxbot")
-    print("\n1. Open this URL in a browser and log in to Fyers:\n")
-    print(f"   {auth_url}\n")
-    print("2. After login you land on the redirect page; copy the auth code")
-    print("   (or just paste the ENTIRE redirect URL here).\n")
-    raw = input("Auth code or redirect URL: ").strip()
 
-    auth_code = raw
-    if raw.lower().startswith("http"):
-        qs = parse_qs(urlparse(raw).query)
-        auth_code = (qs.get("auth_code") or qs.get("code") or [""])[0]
+    print("\nOpening the Fyers login page in your browser...")
+    opened = webbrowser.open(auth_url)
+    if not opened:
+        print("Could not auto-open a browser. Open this URL manually:\n")
+        print(f"   {auth_url}\n")
+
+    if _is_localhost(creds["redirect_uri"]):
+        # zero copy-paste: catch the redirect on localhost
+        auth_code = _capture_via_local_server(creds["redirect_uri"])
+        if not auth_code:
+            print("Timed out waiting for the redirect. Paste it manually below.")
+            auth_code = _prompt_for_code()
+    else:
+        print("\nAfter logging in you'll land on the redirect page. Paste the "
+              "ENTIRE redirect URL (or just the auth code) here.\n")
+        auth_code = _prompt_for_code()
+
     if not auth_code:
-        print("Could not extract an auth code from that input.")
+        print("Could not obtain an auth code.")
         return 1
 
     resp = requests.post(
@@ -74,11 +129,19 @@ def main() -> int:
         "refresh_token": data.get("refresh_token", ""),
         "issued": datetime.now().strftime("%Y-%m-%d"),
     })
-    print("\nSuccess - tokens saved to data/fyers_token.json.")
-    print("The bot will now use Fyers for real MCX candles and auto-refresh")
-    print("the access token daily. Re-run this script when the refresh token")
-    print("expires (~15 days; the bot's run warnings will say so).")
+    print("\nSuccess - tokens saved to " + str(config.DATA_DIR / "fyers_token.json"))
+    print("Today's runs (incl. the 09:00 discovery) will now use real Fyers MCX "
+          "candles. Fyers disabled auto-refresh (SEBI), so re-run this each "
+          "trading morning.")
     return 0
+
+
+def _prompt_for_code() -> str:
+    raw = input("Auth code or redirect URL: ").strip()
+    if raw.lower().startswith("http"):
+        qs = parse_qs(urlparse(raw).query)
+        return (qs.get("auth_code") or qs.get("code") or [""])[0]
+    return raw
 
 
 if __name__ == "__main__":
