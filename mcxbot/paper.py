@@ -81,10 +81,15 @@ def _exit_side(direction: str) -> str:
 
 def size_position(equity: float, cash: float, total_margin_used: float,
                   entry_ref: float, stop: float, spec: dict, direction: str,
-                  budget_cap: float | None = None) -> tuple[int, str]:
+                  budget_cap: float | None = None,
+                  commodity: str | None = None) -> tuple[int, str]:
     """Lot sizing: risk PAPER_RISK_PCT_PER_TRADE of equity between entry and
     stop, capped by per-position margin %, total margin utilization, available
     cash, and (optionally) the strategy's remaining margin budget for today.
+
+    Small-trade rule: a non-exempt commodity whose single lot would block more
+    than PAPER_MAX_MARGIN_PER_POSITION is skipped entirely (no big trades);
+    PAPER_MARGIN_CEILING_EXEMPT commodities bypass this ceiling.
 
     Returns (lots, note); lots 0 means skip and the note says why.
     """
@@ -98,6 +103,12 @@ def size_position(equity: float, cash: float, total_margin_used: float,
     margin_lot = contracts.margin_per_lot(fill, spec)
     if margin_lot <= 0:
         return 0, "invalid margin"
+
+    ceiling = config.PAPER_MAX_MARGIN_PER_POSITION
+    exempt = commodity in config.PAPER_MARGIN_CEILING_EXEMPT
+    if ceiling is not None and not exempt and margin_lot > ceiling:
+        return 0, (f"1 lot blocks Rs {margin_lot:,.0f} margin, over the "
+                   f"Rs {ceiling:,.0f} small-trade ceiling (no big trades)")
 
     # variable charges per lot on the opening order (brokerage handled as fixed)
     per_lot_charges = order_costs(1, fill, spec, _entry_side(direction)).total \
@@ -117,6 +128,15 @@ def size_position(equity: float, cash: float, total_margin_used: float,
             "margin utilization": lots_util, "cash": lots_cash}
     if budget_cap is not None:
         caps["strategy budget"] = math.floor(budget_cap / margin_lot) if budget_cap > 0 else 0
+    # Soft ceiling: keep positions small so the whole fleet can trade off one
+    # book. Floored at 1 lot — whole-lot contracts (GOLD/COPPER/...) cost more
+    # than the target per lot, and we still want them tested, not excluded.
+    if config.PAPER_TARGET_MARGIN_PER_POSITION is not None:
+        caps["target size"] = max(1, math.floor(
+            config.PAPER_TARGET_MARGIN_PER_POSITION / margin_lot))
+    # Hard small-trade ceiling for non-exempt commodities (exempt metals bypass).
+    if ceiling is not None and not exempt:
+        caps["small-trade ceiling"] = math.floor(ceiling / margin_lot)
 
     lots = min(caps.values())
     if lots < 1:
@@ -172,7 +192,7 @@ def open_positions_for_picks(conn: sqlite3.Connection, new_picks: list[dict],
 
         lots, note = size_position(equity, book["cash"], total_margin, entry_ref,
                                    pick["stop_price"], spec, direction,
-                                   budget_cap=budget_cap)
+                                   budget_cap=budget_cap, commodity=commodity)
         if lots < 1:
             actions.append({
                 "action": "SKIP", "commodity": commodity, "direction": direction,
@@ -203,6 +223,7 @@ def open_positions_for_picks(conn: sqlite3.Connection, new_picks: list[dict],
                 "entry_fill_price": fill, "entry_charges": round(costs.total, 2),
                 "margin_blocked": round(margin_blocked, 2),
                 "target_price": pick["target_price"], "stop_price": pick["stop_price"],
+                "sentiment_at_entry": pick.get("sentiment_at_entry"),
                 "rationale": pick.get("rationale"),
             },
             trade={
@@ -217,6 +238,7 @@ def open_positions_for_picks(conn: sqlite3.Connection, new_picks: list[dict],
                 "stamp": round(costs.stamp, 2), "gst": round(costs.gst, 2),
                 "total_charges": round(costs.total, 2),
                 "cash_delta": round(cash_delta, 2), "cash_after": round(cash_after, 2),
+                "sentiment_at_entry": pick.get("sentiment_at_entry"),
                 "reason": reason,
             },
         )
@@ -243,7 +265,9 @@ def close_positions_for_exits(conn: sqlite3.Connection, closed_picks: list[dict]
     """Paper-close open positions whose underlying pick just closed."""
     actions = []
     for exit_ in closed_picks:
-        pos = db.get_open_paper_position(conn, exit_["commodity"])
+        # match the position opened by the SAME variant (multiple variants can
+        # hold the same commodity); fall back to by-commodity for legacy exits.
+        pos = db.get_open_paper_position(conn, exit_["commodity"], exit_.get("channel"))
         if pos is None:
             continue  # pick predates the paper book or was never papered
         spec = config.COMMODITIES[pos["commodity"]]
@@ -281,6 +305,7 @@ def close_positions_for_exits(conn: sqlite3.Connection, closed_picks: list[dict]
                 "stamp": round(costs.stamp, 2), "gst": round(costs.gst, 2),
                 "total_charges": round(costs.total, 2),
                 "cash_delta": round(cash_delta, 2), "cash_after": round(cash_after, 2),
+                "sentiment_at_entry": pos["sentiment_at_entry"],
                 "reason": f"{exit_['status']}: {exit_['exit_reason']}",
             },
         )

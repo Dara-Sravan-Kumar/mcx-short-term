@@ -12,6 +12,7 @@ from pathlib import Path
 PROJECT_ROOT = Path(__file__).resolve().parent
 DATA_DIR = PROJECT_ROOT / "data"
 DB_PATH = DATA_DIR / "mcxbot.db"
+DASHBOARD_HTML_PATH = DATA_DIR / "dashboard.html"   # rewritten after every run
 
 # ---------------------------------------------------------------------------
 # Universe — MCX metals + energy contract specs (single source of truth).
@@ -268,11 +269,25 @@ EVENT_TYPES = [
 # Simplification (documented): margin is a static % of contract value blocked
 # at entry and returned at exit with realized P&L; no daily MTM settlement.
 # ---------------------------------------------------------------------------
-PAPER_STARTING_CASH = 500_000.0    # INR, single shared cash pool
+PAPER_STARTING_CASH = 2_000_000.0  # INR, single shared cash pool (20 lakh)
 PAPER_RISK_PCT_PER_TRADE = 1.5     # % of book equity risked entry->stop
 PAPER_MAX_MARGIN_PCT_PER_POSITION = 25.0   # one position may block at most this % of equity
-PAPER_MARGIN_UTILIZATION_CAP_PCT = 60.0    # total blocked margin cap, % of equity
+PAPER_MARGIN_UTILIZATION_CAP_PCT = 100.0   # total blocked margin cap, % of equity (test all strategies -> don't starve on cash)
 PAPER_MIN_CASH_BUFFER = 500.0      # cash kept free for charges (INR)
+# Prefer many small positions over a few big ones so the whole strategy fleet
+# gets tested from one book: size each position toward this rupee margin ceiling
+# but NEVER below 1 lot (whole-lot contracts like GOLD/COPPER cost more than this
+# per lot and would otherwise never trade). None disables the soft cap.
+PAPER_TARGET_MARGIN_PER_POSITION = 20_000.0
+# Hard small-trade rule: no big trades. A position whose ONE lot would block
+# more than this much margin is skipped entirely (no fractional lots exist), so
+# every trade stays roughly in the 5k-20k band (ceiling set to 35k so the
+# ALUMINIUM mini ~32.8k still trades; COPPER/NICKEL full contracts ~2L still
+# skip). Exempt commodities (below) are the historical edge (precious metals)
+# whose smallest mini lot unavoidably exceeds this — they are allowed exactly
+# the lots the other caps permit. None disables.
+PAPER_MAX_MARGIN_PER_POSITION = 35_000.0
+PAPER_MARGIN_CEILING_EXEMPT = ("GOLD", "SILVER")
 
 # MCX cost model per order (non-agri). All *_PCT are percent of turnover.
 PAPER_SLIPPAGE_PCT = 0.03          # adverse fill assumption each side (futures are tight)
@@ -378,6 +393,29 @@ def dhan_settings() -> dict:
     return {
         "client_id": os.getenv("DHAN_CLIENT_ID", "").strip(),
         "access_token": os.getenv("DHAN_ACCESS_TOKEN", "").strip(),
+    }
+
+
+# ---------------------------------------------------------------------------
+# Fyers API v3 (free market data incl. MCX; preferred provider when set up).
+# Access tokens expire daily; refresh tokens last ~15 days — see fyers_login.py
+# for the bootstrap and mcxbot/data_providers/fyers.py for the auto-refresh.
+# ---------------------------------------------------------------------------
+FYERS_API_BASE = "https://api-t1.fyers.in/api/v3"
+FYERS_DATA_BASE = "https://api-t1.fyers.in/data"
+FYERS_TIMEOUT = 20             # seconds per REST call
+FYERS_HISTORY_DAYS = 360       # <= 366-day per-request limit on daily candles
+
+
+def fyers_settings() -> dict:
+    """Read Fyers API credentials from the environment (after load_dotenv)."""
+    return {
+        "app_id": os.getenv("FYERS_APP_ID", "").strip(),
+        "secret_id": os.getenv("FYERS_SECRET_ID", "").strip(),
+        "pin": os.getenv("FYERS_PIN", "").strip(),
+        "redirect_uri": os.getenv(
+            "FYERS_REDIRECT_URI",
+            "https://trade.fyers.in/api-login/redirect-uri/index.html").strip(),
     }
 
 

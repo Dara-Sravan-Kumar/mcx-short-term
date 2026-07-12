@@ -456,24 +456,32 @@ def _gather_candidates(snapshots: dict[str, Snapshot], sentiments: dict[str, dic
 
 
 def _scan_channel(conn: sqlite3.Connection, channel: str, snapshots: dict[str, Snapshot],
-                  sentiments: dict[str, dict], date: str, active: set[str],
+                  sentiments: dict[str, dict], date: str,
                   context: dict, top_n: int | None, max_per_day_default: int | None,
                   gate_fn, rr_key: str, rationale_fn, score_fn=None) -> list[dict]:
-    """Loop every active variant of `channel`; a commodity claimed by an
-    earlier variant this run is skipped for the rest."""
+    """Loop every active variant of `channel`. Each variant trades a commodity
+    independently: it only skips commodities IT already holds, so different
+    variants (and directions) can hold the same commodity at once."""
     variants = db.get_active_strategies(conn, channel=channel)
     if not variants:
         variants = [{"variant_key": f"{channel}_seed", "params_json": None}]
 
+    # commodities already held, keyed by the holding variant (channel column)
+    held_by_variant: dict[str, set[str]] = {}
+    for p in db.get_active_picks(conn):
+        held_by_variant.setdefault(p["channel"], set()).add(p["commodity"])
+
     inserted: list[dict] = []
     for variant in variants:
+        vk = variant["variant_key"]
         params = strategy_engine.resolve_params(channel, variant["params_json"])
-        candidates = _gather_candidates(snapshots, sentiments, active, params,
+        held = held_by_variant.setdefault(vk, set())
+        candidates = _gather_candidates(snapshots, sentiments, held, params,
                                         context, gate_fn, rr_key, rationale_fn, score_fn)
         cap = top_n if top_n is not None else max_per_day_default
         chosen = candidates[:cap]
-        inserted += _insert_candidates(conn, chosen, date, variant["variant_key"])
-        active |= {c.snap.commodity for c in chosen}
+        inserted += _insert_candidates(conn, chosen, date, vk)
+        held.update(c.snap.commodity for c in chosen)
     return inserted
 
 
@@ -502,8 +510,7 @@ def scan_channel_picks(conn: sqlite3.Connection, channel: str,
                        date: str, context: dict, top_n: int | None = None) -> list[dict]:
     """Scan one evolving channel (both directions, every active variant)."""
     max_default, gate_fn, rr_key, rationale_fn, score_fn = _CHANNEL_SCANS[channel]
-    active = {p["commodity"] for p in db.get_active_picks(conn)}
-    return _scan_channel(conn, channel, snapshots, sentiments, date, active,
+    return _scan_channel(conn, channel, snapshots, sentiments, date,
                          context, top_n, max_default, gate_fn, rr_key,
                          rationale_fn, score_fn)
 

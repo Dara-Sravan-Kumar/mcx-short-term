@@ -15,11 +15,20 @@ to a terminal dashboard + Discord. Architecture cloned from the proven
   ETCs) converted to MCX-equivalent ₹ with USDINR and per-contract unit
   factors (`mcxbot/contracts.py`). Gold/silver carry an import-duty premium
   factor. Zinc/nickel ETCs are level-calibrated (percent moves faithful).
-  LEAD has no working free proxy and is skipped until Dhan is configured.
-- **Dhan adapter (free broker API, real MCX quotes)** — set `DHAN_CLIENT_ID`
-  and `DHAN_ACCESS_TOKEN` in `.env` and the next run automatically resolves
-  near-month MCX futures from Dhan's instrument master and pulls real daily
-  candles. Falls back to proxies (with a warning) if Dhan errors.
+  LEAD has no working free proxy and is skipped until a broker is configured.
+- **Fyers adapter (preferred: free data APIs, real MCX quotes)** — create an
+  app at https://myapi.fyers.in, set `FYERS_APP_ID` / `FYERS_SECRET_ID` /
+  `FYERS_PIN` in `.env`, then run `python fyers_login.py` once (browser
+  login, paste auth code). The bot resolves near-month MCX futures from
+  Fyers' symbol master and pulls daily candles with `cont_flag=1`
+  (continuous history). Access tokens expire daily and are auto-refreshed
+  each run via the refresh token; re-run `fyers_login.py` when the refresh
+  token dies (~15 days — run warnings will say so). NOTE: Fyers once
+  suspended MCX data for API users after MCX's platform migration — the
+  first live run verifies it works; on failure the bot warns and falls back.
+- **Dhan adapter (real MCX quotes; data APIs are a paid subscription)** —
+  set `DHAN_CLIENT_ID` and `DHAN_ACCESS_TOKEN` in `.env`. Used when Fyers is
+  not configured. Falls back to proxies (with a warning) on errors.
 
 ## Nine discovery channels × two directions
 
@@ -105,8 +114,13 @@ schtasks /Create /F /TN "MCXBot Half-Hourly Scan" /SC WEEKLY /D MON,TUE,WED,THU,
   /ST 09:15 /RI 30 /DU 14:30 /TR ($tr + ' -SkipNews')
 ```
 
-Web dashboard (read-only): `run_dashboard.ps1` or
-`.venv\Scripts\python.exe -m streamlit run dashboard_web.py`.
+Web dashboard (read-only, live at http://localhost:8502 — port 8502 so it can
+run alongside the StockBot dashboard on 8501): `run_dashboard.ps1` or
+`.venv\Scripts\python.exe -m streamlit run dashboard_web.py --server.port 8502`.
+
+A static snapshot dashboard is also rewritten to `data/dashboard.html` at the
+end of every run (no server needed — just open the file in a browser, or
+regenerate manually with `.venv\Scripts\python.exe -m mcxbot.web_dashboard`).
 
 ## Tests
 

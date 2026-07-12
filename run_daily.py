@@ -30,7 +30,7 @@ from dotenv import load_dotenv
 import config
 from mcxbot import (broker, dashboard, data_providers, db, discord_alerts,  # noqa: F401
                     exits, market_calendar, news, paper, sentiment, signals,
-                    strategy_engine)
+                    strategy_engine, web_dashboard)
 from mcxbot.indicators import compute_snapshot
 
 
@@ -240,6 +240,14 @@ def main() -> int:
     db.log_run(conn, run_date, run_slot, started_at,
                datetime.now().isoformat(timespec="seconds"), provider.name,
                len(histories), len(new_picks), len(closed), warnings)
+
+    # ---------------------------------------------------------- web dashboard
+    try:
+        html_path = web_dashboard.write(conn)
+        print(f"Web dashboard updated: {html_path.resolve().as_uri()}")
+    except Exception as exc:
+        print(f"Web dashboard render failed ({exc}) - run unaffected")
+
     conn.close()
     return 0
 

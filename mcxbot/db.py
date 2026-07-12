@@ -32,8 +32,12 @@ CREATE TABLE IF NOT EXISTS picks (
   exit_date TEXT, exit_price REAL, exit_reason TEXT,
   created_at TEXT DEFAULT (datetime('now'))
 );
-CREATE UNIQUE INDEX IF NOT EXISTS uq_active_pick
-  ON picks(commodity) WHERE status = 'ACTIVE';
+-- One active pick per (commodity, variant): each strategy variant trades a
+-- commodity independently (incl. opposing directions). Migrated from the old
+-- one-per-commodity index by dropping it and creating the composite v2.
+DROP INDEX IF EXISTS uq_active_pick;
+CREATE UNIQUE INDEX IF NOT EXISTS uq_active_pick_v2
+  ON picks(commodity, channel) WHERE status = 'ACTIVE';
 
 CREATE TABLE IF NOT EXISTS sentiment_log (
   id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -114,14 +118,17 @@ CREATE TABLE IF NOT EXISTS paper_positions (
   margin_blocked REAL NOT NULL,      -- static SPAN-approx margin held at entry
   target_price REAL NOT NULL,
   stop_price REAL NOT NULL,
+  sentiment_at_entry REAL,           -- macro/commodity sentiment score at open
   rationale TEXT,
   status TEXT NOT NULL DEFAULT 'OPEN',
   exit_date TEXT, exit_fill_price REAL, exit_charges REAL,
   realized_pnl REAL, exit_reason TEXT,
   created_at TEXT DEFAULT (datetime('now'))
 );
-CREATE UNIQUE INDEX IF NOT EXISTS uq_open_paper_pos
-  ON paper_positions(commodity) WHERE status = 'OPEN';
+-- One open paper position per (commodity, strategy variant); see uq_active_pick_v2.
+DROP INDEX IF EXISTS uq_open_paper_pos;
+CREATE UNIQUE INDEX IF NOT EXISTS uq_open_paper_pos_v2
+  ON paper_positions(commodity, strategy) WHERE status = 'OPEN';
 
 CREATE TABLE IF NOT EXISTS paper_trades (   -- immutable ledger, one row per order
   id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -142,6 +149,7 @@ CREATE TABLE IF NOT EXISTS paper_trades (   -- immutable ledger, one row per ord
   total_charges REAL NOT NULL,
   cash_delta REAL NOT NULL,          -- entry: -(margin+charges); exit: +(margin+pnl-charges)
   cash_after REAL NOT NULL,
+  sentiment_at_entry REAL,           -- position sentiment at open (copied to both orders)
   reason TEXT,
   created_at TEXT DEFAULT (datetime('now'))
 );
@@ -194,6 +202,53 @@ CREATE TABLE IF NOT EXISTS strategy_daily_context (
   avg_commodity_sentiment REAL,
   UNIQUE(date, run_slot)
 );
+
+-- Backtest results (walk-forward engine, mcxbot/backtest.py). Independent of
+-- the live paper book: each run is a self-contained snapshot of historical
+-- edge, kept so the dashboard's Backtest mode can render the latest (or any
+-- prior) run without recomputing.
+CREATE TABLE IF NOT EXISTS backtest_runs (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  created_at TEXT DEFAULT (datetime('now')),
+  provider TEXT,
+  data_from TEXT,
+  data_to TEXT,
+  bars INTEGER,
+  commodities INTEGER,
+  cost_pct REAL,
+  risk_frac REAL,
+  note TEXT
+);
+
+CREATE TABLE IF NOT EXISTS backtest_trades (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  run_id INTEGER NOT NULL REFERENCES backtest_runs(id),
+  channel TEXT NOT NULL,
+  commodity TEXT NOT NULL,
+  direction TEXT NOT NULL,
+  entry_date TEXT, entry_price REAL,
+  exit_date TEXT, exit_price REAL,
+  status TEXT,
+  bars_held INTEGER,
+  risk_pct REAL,
+  gross_pnl_pct REAL,
+  pnl_pct REAL,
+  r_multiple REAL
+);
+CREATE INDEX IF NOT EXISTS ix_backtest_trades_run ON backtest_trades(run_id);
+
+CREATE TABLE IF NOT EXISTS backtest_stats (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  run_id INTEGER NOT NULL REFERENCES backtest_runs(id),
+  scope TEXT NOT NULL,               -- CHANNEL / COMMODITY / OVERALL
+  name TEXT NOT NULL,                -- channel/commodity name, or 'ALL'
+  trades INTEGER, wins INTEGER, losses INTEGER,
+  win_rate REAL, avg_win REAL, avg_loss REAL, profit_factor REAL,
+  expectancy_pct REAL, total_return_pct REAL, avg_r REAL, total_r REAL,
+  max_drawdown_pct REAL, avg_bars_held REAL,
+  long_trades INTEGER, short_trades INTEGER, compounded_return_pct REAL
+);
+CREATE INDEX IF NOT EXISTS ix_backtest_stats_run ON backtest_stats(run_id);
 """
 
 # NEWS keeps a permanent, non-retirable row so capital weighting spans every
@@ -210,8 +265,24 @@ def connect(db_path: Path | str | None = None) -> sqlite3.Connection:
     conn = sqlite3.connect(path)
     conn.row_factory = sqlite3.Row
     conn.executescript(SCHEMA)
+    _migrate(conn)
     _seed(conn)
     return conn
+
+
+def _add_column_if_missing(conn: sqlite3.Connection, table: str, column: str,
+                           decl: str) -> None:
+    cols = {r["name"] for r in conn.execute(f"PRAGMA table_info({table})")}
+    if column not in cols:
+        conn.execute(f"ALTER TABLE {table} ADD COLUMN {column} {decl}")
+
+
+def _migrate(conn: sqlite3.Connection) -> None:
+    """Additive column migrations for databases created before a column existed
+    (CREATE TABLE IF NOT EXISTS never alters an existing table)."""
+    _add_column_if_missing(conn, "paper_positions", "sentiment_at_entry", "REAL")
+    _add_column_if_missing(conn, "paper_trades", "sentiment_at_entry", "REAL")
+    conn.commit()
 
 
 def _seed(conn: sqlite3.Connection) -> None:
@@ -250,8 +321,9 @@ def get_active_picks(conn: sqlite3.Connection) -> list[sqlite3.Row]:
 
 
 def insert_pick(conn: sqlite3.Connection, pick: dict) -> int | None:
-    """Insert a new ACTIVE pick. Returns its id, or None if the commodity
-    already has one (either direction — one active pick per commodity)."""
+    """Insert a new ACTIVE pick. Returns its id, or None if this variant
+    already holds an active pick on the commodity (one per commodity+channel;
+    different variants trade the same commodity independently)."""
     cols = (
         "commodity direction trade_symbol entry_date entry_price target_price "
         "stop_price pivot r1 r2 s1 s2 rsi_at_entry macd_hist_at_entry "
@@ -435,7 +507,17 @@ def get_open_paper_positions(conn: sqlite3.Connection) -> list[sqlite3.Row]:
     ).fetchall()
 
 
-def get_open_paper_position(conn: sqlite3.Connection, commodity: str) -> sqlite3.Row | None:
+def get_open_paper_position(conn: sqlite3.Connection, commodity: str,
+                            strategy: str | None = None) -> sqlite3.Row | None:
+    """Open position for a commodity. With multiple variants trading the same
+    commodity, pass `strategy` to select the right one; without it returns the
+    first open position (legacy callers / single-position commodities)."""
+    if strategy is not None:
+        return conn.execute(
+            "SELECT * FROM paper_positions WHERE status = 'OPEN' "
+            "AND commodity = ? AND strategy = ?",
+            (commodity, strategy),
+        ).fetchone()
     return conn.execute(
         "SELECT * FROM paper_positions WHERE status = 'OPEN' AND commodity = ?",
         (commodity,),
@@ -445,13 +527,13 @@ def get_open_paper_position(conn: sqlite3.Connection, commodity: str) -> sqlite3
 _POSITION_COLS = (
     "strategy commodity trade_symbol direction pick_id lots multiplier lot_desc "
     "entry_date entry_ref_price entry_fill_price entry_charges margin_blocked "
-    "target_price stop_price rationale"
+    "target_price stop_price sentiment_at_entry rationale"
 ).split()
 
 _TRADE_COLS = (
     "position_id strategy commodity trade_symbol direction side trade_date run_slot "
     "lots multiplier ref_price fill_price turnover brokerage ctt exch_txn sebi "
-    "stamp gst total_charges cash_delta cash_after reason"
+    "stamp gst total_charges cash_delta cash_after sentiment_at_entry reason"
 ).split()
 
 
@@ -692,3 +774,91 @@ def get_total_margin_blocked(conn: sqlite3.Connection) -> float:
 
 def get_latest_market_context(conn: sqlite3.Connection) -> sqlite3.Row | None:
     return conn.execute("SELECT * FROM strategy_daily_context ORDER BY id DESC LIMIT 1").fetchone()
+
+
+# ---------------------------------------------------------------------------
+# Backtest results
+# ---------------------------------------------------------------------------
+
+_BT_STAT_COLS = (
+    "trades wins losses win_rate avg_win avg_loss profit_factor expectancy_pct "
+    "total_return_pct avg_r total_r max_drawdown_pct avg_bars_held long_trades "
+    "short_trades compounded_return_pct"
+).split()
+
+
+def save_backtest(conn: sqlite3.Connection, result, note: str | None = None) -> int:
+    """Persist a backtest.BacktestResult (run row + trades + stats). Returns the
+    new run id. Everything writes under one transaction."""
+    risk_frac = config.PAPER_RISK_PCT_PER_TRADE / 100.0
+    cur = conn.execute(
+        """INSERT INTO backtest_runs
+             (provider, data_from, data_to, bars, commodities, cost_pct, risk_frac, note)
+           VALUES (?,?,?,?,?,?,?,?)""",
+        (result.provider, result.data_from, result.data_to, result.bars,
+         len(result.commodities), result.cost_pct, risk_frac, note),
+    )
+    run_id = cur.lastrowid
+
+    conn.executemany(
+        """INSERT INTO backtest_trades
+             (run_id, channel, commodity, direction, entry_date, entry_price,
+              exit_date, exit_price, status, bars_held, risk_pct, gross_pnl_pct,
+              pnl_pct, r_multiple)
+           VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?)""",
+        [(run_id, t.channel, t.commodity, t.direction, t.entry_date, t.entry_price,
+          t.exit_date, t.exit_price, t.status, t.bars_held, t.risk_pct,
+          t.gross_pnl_pct, t.pnl_pct, t.r_multiple) for t in result.trades],
+    )
+
+    stat_rows = []
+    for name, stats in result.channel_stats.items():
+        stat_rows.append(("CHANNEL", name, stats))
+    for name, stats in result.commodity_stats.items():
+        stat_rows.append(("COMMODITY", name, stats))
+    stat_rows.append(("OVERALL", "ALL", result.overall))
+    conn.executemany(
+        f"""INSERT INTO backtest_stats (run_id, scope, name, {','.join(_BT_STAT_COLS)})
+            VALUES (?,?,?,{','.join('?' * len(_BT_STAT_COLS))})""",
+        [(run_id, scope, name, *(stats.get(c) for c in _BT_STAT_COLS))
+         for scope, name, stats in stat_rows],
+    )
+    conn.commit()
+    return run_id
+
+
+def get_backtest_runs(conn: sqlite3.Connection, limit: int = 20) -> list[sqlite3.Row]:
+    return conn.execute(
+        "SELECT * FROM backtest_runs ORDER BY id DESC LIMIT ?", (limit,)
+    ).fetchall()
+
+
+def get_latest_backtest_run(conn: sqlite3.Connection) -> sqlite3.Row | None:
+    return conn.execute("SELECT * FROM backtest_runs ORDER BY id DESC LIMIT 1").fetchone()
+
+
+def get_backtest_stats(conn: sqlite3.Connection, run_id: int,
+                       scope: str | None = None) -> list[sqlite3.Row]:
+    if scope:
+        return conn.execute(
+            "SELECT * FROM backtest_stats WHERE run_id=? AND scope=? ORDER BY total_r DESC",
+            (run_id, scope),
+        ).fetchall()
+    return conn.execute(
+        "SELECT * FROM backtest_stats WHERE run_id=? ORDER BY scope, total_r DESC",
+        (run_id,),
+    ).fetchall()
+
+
+def get_backtest_trades(conn: sqlite3.Connection, run_id: int,
+                        channel: str | None = None) -> list[sqlite3.Row]:
+    if channel:
+        return conn.execute(
+            "SELECT * FROM backtest_trades WHERE run_id=? AND channel=? "
+            "ORDER BY exit_date, entry_date",
+            (run_id, channel),
+        ).fetchall()
+    return conn.execute(
+        "SELECT * FROM backtest_trades WHERE run_id=? ORDER BY exit_date, entry_date",
+        (run_id,),
+    ).fetchall()
