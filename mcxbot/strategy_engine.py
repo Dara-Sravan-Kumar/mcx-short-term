@@ -384,7 +384,7 @@ def _last_wildcard_date(conn: sqlite3.Connection, channel: str) -> str | None:
 def current_capital_weights(conn: sqlite3.Connection) -> dict[str, float]:
     """Read-only entry point for dashboards: today's capital weight per active
     strategy, computed fresh from the DB with no side effects."""
-    all_active = [s for ch in (*config.EVOLVING_CHANNELS, "NEWS")
+    all_active = [s for ch in (*config.EVOLVING_CHANNELS, "NEWS", "EXPR")
                   for s in db.get_active_strategies(conn, channel=ch)]
     return _capital_weights(all_active, db.get_strategy_ledger_stats(conn))
 

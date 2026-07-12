@@ -337,6 +337,9 @@ EVOLVING_CHANNELS = (
 # paper trades are the real judge. Everything stays paper (PLACE_ORDER_ENABLED).
 # ---------------------------------------------------------------------------
 DISCOVERY_ENABLED = True
+DISCOVERY_RUN_SLOT = "0900"          # only run the pipeline on this anchor slot
+                                     # (morning: discovered strategies paper-test
+                                     # same day; pairs with the daily Fyers login)
 DISCOVERY_HORIZON_MIN_DAYS = 2       # reject faster-than-swing ideas
 DISCOVERY_HORIZON_MAX_DAYS = MAX_HOLDING_DAYS   # reject longer-than-swing ideas
 # Throttle: small universe + slow graduation -> cap how many NEW EXPR variants

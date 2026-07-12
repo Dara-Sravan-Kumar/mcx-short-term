@@ -143,9 +143,12 @@ def main() -> int:
             print(f"  {event['variant_key']} flagged as a graduate candidate")
 
     # ------------------------------------------- strategy discovery + mixing
-    # Once/day (guarded in the pipeline): search the web for swing strategies +
-    # breed the EXPR gene pool, gate on out-of-sample history, register winners.
-    if config.DISCOVERY_ENABLED and not args.skip_news:
+    # Once/day on the pinned anchor slot (DISCOVERY_RUN_SLOT, default 09:00):
+    # search the web for swing strategies + breed the EXPR gene pool, gate on
+    # out-of-sample history, register winners. Pipeline also self-guards to
+    # once/day so a re-run on the same slot won't double-register.
+    if (config.DISCOVERY_ENABLED and not args.skip_news
+            and run_slot == config.DISCOVERY_RUN_SLOT):
         print("Running strategy discovery + genetic mixer (once/day)...")
         disc = discovery_pipeline.run_pipeline(
             conn, histories, run_date, warnings, use_llm=use_llm)

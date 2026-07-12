@@ -329,13 +329,33 @@ def render_summary() -> None:
 # ===========================================================================
 # 🔬 BACKTEST
 # ===========================================================================
+def _launch_backtest() -> None:
+    """Kick off run_backtest.py in the background (writes new backtest_* rows)."""
+    import subprocess
+    import sys
+    try:
+        subprocess.Popen([sys.executable, "run_backtest.py"],
+                         cwd=str(config.PROJECT_ROOT),
+                         stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        st.success("Backtest started in the background. It fetches history and "
+                   "simulates every channel + discovered EXPR variant — refresh "
+                   "in ~1–2 minutes to see the new run appear below.")
+    except Exception as exc:
+        st.error(f"Could not launch backtest: {exc}")
+
+
 def render_backtest() -> None:
-    st.caption("Walk-forward strategy comparison over historical data (run_backtest.py).")
+    st.caption("Walk-forward strategy comparison over historical data (run_backtest.py). "
+               "Discovered EXPR strategies are auto-backtested at registration; this "
+               "runs a fresh full-fleet backtest on demand.")
+
+    if st.button("▶️ Run a fresh backtest now"):
+        _launch_backtest()
 
     runs = db.get_backtest_runs(conn, limit=30)
     if not runs:
-        st.info("No backtest has been run yet. Run one with:\n\n"
-                "```\n.venv\\Scripts\\python.exe run_backtest.py\n```\n\n"
+        st.info("No backtest has been run yet — click **Run a fresh backtest now** "
+                "above, or run `.venv\\Scripts\\python.exe run_backtest.py`. "
                 "It fetches a year of daily history and simulates every strategy "
                 "channel (both directions) over it.")
         return
@@ -535,6 +555,63 @@ def live_broker_gate() -> None:
 # ---------------------------------------------------------------------------
 # Dispatch — sidebar picks Live/Paper/Analysis; a top tab bar holds the views
 # ---------------------------------------------------------------------------
+def render_fleet_analysis() -> None:
+    st.header("🧬 Complete Fleet Analysis")
+    st.caption("Every active strategy across all channels (including discovered "
+               "EXPR variants), ranked by paper P&L. Discovered/bred strategies "
+               "are auto-backtested at registration; all then compete on live "
+               "paper trades and graduate (🎓) at ≥50 trades & ≥55% win rate.")
+
+    active = db.get_active_strategies(conn)
+    stats = db.get_strategy_ledger_stats(conn)
+    try:
+        weights = strategy_engine.current_capital_weights(conn)
+    except Exception:
+        weights = {}
+
+    rows = []
+    for s in active:
+        vk = s["variant_key"]
+        st_ = stats.get(vk, {})
+        direction, expr = "", ""
+        if s["channel"] == "EXPR" and s["params_json"]:
+            try:
+                spec = json.loads(s["params_json"])
+                direction, expr = spec.get("direction", ""), spec.get("entry_expr", "")
+            except Exception:
+                pass
+        rows.append({
+            "channel": s["channel"], "variant": vk, "dir": direction,
+            "origin": s["origin"], "trades": st_.get("closed", 0),
+            "win%": round(st_.get("win_rate", 0.0)), "PF": _pf(st_.get("profit_factor")),
+            "realized_pnl": round(st_.get("realized_pnl", 0.0)),
+            "weight%": round(weights.get(vk, 0.0), 1),
+            "grad": "🎓" if s["graduate_candidate"] else "",
+            "entry_expr": expr,
+        })
+    df = pd.DataFrame(rows)
+    if df.empty:
+        st.info("No active strategies yet.")
+        return
+
+    c1, c2, c3, c4 = st.columns(4)
+    c1.metric("Active strategies", len(df))
+    c2.metric("Channels", df["channel"].nunique())
+    c3.metric("Tested (≥1 trade)", int((df["trades"] > 0).sum()))
+    c4.metric("Graduate candidates", int((df["grad"] == "🎓").sum()))
+
+    st.subheader("Roll-up by channel")
+    roll = (df.groupby("channel")
+            .agg(variants=("variant", "count"), trades=("trades", "sum"),
+                 realized_pnl=("realized_pnl", "sum"))
+            .reset_index().sort_values("realized_pnl", ascending=False))
+    st.dataframe(roll, use_container_width=True, hide_index=True)
+
+    st.subheader("All active variants (ranked by paper P&L)")
+    df = df.sort_values(["realized_pnl", "trades"], ascending=False)
+    st.dataframe(df, use_container_width=True, hide_index=True)
+
+
 def render_discovery() -> None:
     st.header("🔬 Strategy Discovery & Synthesis")
     st.caption(
@@ -608,8 +685,10 @@ elif view.startswith("📝"):
         _render_strategy_ledger()
 else:
     st.title("📊 Analysis")
-    tab_summary, tab_history, tab_backtest, tab_discovery = st.tabs(
-        ["Summary", "History", "Backtest", "🔬 Discovery"])
+    tab_fleet, tab_summary, tab_history, tab_backtest, tab_discovery = st.tabs(
+        ["🧬 Fleet", "Summary", "History", "Backtest", "🔬 Discovery"])
+    with tab_fleet:
+        render_fleet_analysis()
     with tab_summary:
         render_summary()
     with tab_history:
