@@ -29,8 +29,8 @@ from dotenv import load_dotenv
 
 import config
 from mcxbot import (broker, dashboard, data_providers, db, discord_alerts,  # noqa: F401
-                    exits, market_calendar, news, paper, sentiment, signals,
-                    strategy_engine, web_dashboard)
+                    discovery_pipeline, exits, market_calendar, news, paper,
+                    sentiment, signals, strategy_engine, web_dashboard)
 from mcxbot.indicators import compute_snapshot
 
 
@@ -142,6 +142,23 @@ def main() -> int:
         elif event["type"] == "graduate_candidate":
             print(f"  {event['variant_key']} flagged as a graduate candidate")
 
+    # ------------------------------------------- strategy discovery + mixing
+    # Once/day (guarded in the pipeline): search the web for swing strategies +
+    # breed the EXPR gene pool, gate on out-of-sample history, register winners.
+    if config.DISCOVERY_ENABLED and not args.skip_news:
+        print("Running strategy discovery + genetic mixer (once/day)...")
+        disc = discovery_pipeline.run_pipeline(
+            conn, histories, run_date, warnings, use_llm=use_llm)
+        if disc.get("skipped"):
+            print(f"  discovery: skipped ({disc['skipped']})")
+        else:
+            print(f"  discovery: {len(disc['registered'])} registered, "
+                  f"{disc['rejected']} rejected by gate, {len(disc['flagged'])} "
+                  f"flagged (need indicators we don't compute)")
+        # refresh the ledger so freshly-registered EXPR variants scan this run
+        strategy_ledger["active_by_channel"]["EXPR"] = db.get_active_strategies(
+            conn, channel="EXPR")
+
     # ------------------------------------------------------------- new picks
     anchor_date, anchor_slot = market_calendar.current_anchor_slot(now)
     slot_events = db.get_events_for_slot(conn, anchor_date, anchor_slot)
@@ -155,6 +172,11 @@ def main() -> int:
         n_variants = len(strategy_ledger["active_by_channel"][channel])
         print(f"Scanning {channel} ({n_variants} active variant(s), both directions)...")
         new_picks += signals.scan_channel_picks(conn, channel, snapshots, sentiments,
+                                                run_date, context, top_n=args.top)
+    expr_variants = strategy_ledger["active_by_channel"].get("EXPR", [])
+    if expr_variants:
+        print(f"Scanning EXPR ({len(expr_variants)} discovered variant(s), both directions)...")
+        new_picks += signals.scan_channel_picks(conn, "EXPR", snapshots, sentiments,
                                                 run_date, context, top_n=args.top)
 
     paper_entries = paper.open_positions_for_picks(

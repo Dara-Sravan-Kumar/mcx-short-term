@@ -115,6 +115,8 @@ def resolve_params(channel: str, params_json: str | None) -> dict:
     out-of-bounds values are dropped/clamped rather than raising — a
     malformed row degrades to defaults instead of crashing the run.
     """
+    if channel == "EXPR":
+        return _resolve_expr_params(params_json)
     defaults = _CHANNEL_DEFAULTS[channel]()
     resolved = dict(defaults)
     resolved["_toggles"] = []
@@ -143,6 +145,32 @@ def resolve_params(channel: str, params_json: str | None) -> dict:
                 continue
         resolved[key] = value
     return resolved
+
+
+def _resolve_expr_params(params_json: str | None) -> dict:
+    """EXPR strategies store a whole strategy-as-data spec in params_json (not
+    channel-default overrides). Return it as the params dict the gate reads;
+    a malformed/blank spec degrades to a never-firing 'False' expression."""
+    spec = {}
+    if params_json:
+        try:
+            loaded = json.loads(params_json)
+            if isinstance(loaded, dict):
+                spec = loaded
+        except (json.JSONDecodeError, TypeError):
+            spec = {}
+    try:
+        rr = float(spec.get("min_reward_risk", config.MIN_REWARD_RISK))
+    except (TypeError, ValueError):
+        rr = config.MIN_REWARD_RISK
+    return {
+        "entry_expr": spec.get("entry_expr") or "False",
+        "direction": spec.get("direction") if spec.get("direction") in ("LONG", "SHORT") else "LONG",
+        "min_reward_risk": rr,
+        "source": spec.get("source", ""),
+        "rationale": spec.get("rationale", ""),
+        "_toggles": [],
+    }
 
 
 def _extract_json_object(text: str) -> dict | None:
@@ -411,7 +439,10 @@ def evaluate_and_evolve(conn: sqlite3.Connection, date: str, run_slot: str,
 
     events: list[dict] = []
 
-    for channel in config.EVOLVING_CHANNELS:
+    # EXPR variants (discovered/bred) live in the same fleet: same retire/graduate
+    # thresholds, but a retired EXPR is NOT param-backfilled — the discovery
+    # pipeline + mixer replenish the EXPR pool instead.
+    for channel in (*config.EVOLVING_CHANNELS, "EXPR"):
         for variant in db.get_active_strategies(conn, channel=channel):
             if not variant["retirable"]:
                 continue
@@ -433,15 +464,16 @@ def evaluate_and_evolve(conn: sqlite3.Connection, date: str, run_slot: str,
                     f"{stats['win_rate']:.0f}%, realized pnl {stats['realized_pnl']:.0f}"
                 )
                 db.retire_strategy(conn, key, reason, date)
-                replacement = propose_new_variant(
-                    conn, channel, ledger_stats, market_context, warnings,
-                    mode="parameter", parent_variant_key=key, use_llm=use_llm)
-                db.insert_strategy(conn, replacement)
                 events.append({"type": "retired", "variant_key": key, "reason": reason})
-                events.append({
-                    "type": "created", "variant_key": replacement["variant_key"],
-                    "parent": key, "rationale": replacement["generation_rationale"],
-                })
+                if channel != "EXPR":
+                    replacement = propose_new_variant(
+                        conn, channel, ledger_stats, market_context, warnings,
+                        mode="parameter", parent_variant_key=key, use_llm=use_llm)
+                    db.insert_strategy(conn, replacement)
+                    events.append({
+                        "type": "created", "variant_key": replacement["variant_key"],
+                        "parent": key, "rationale": replacement["generation_rationale"],
+                    })
             elif (closed >= config.STRATEGY_GRADUATE_MIN_TRADES
                   and stats["win_rate"] >= config.STRATEGY_GRADUATE_WIN_RATE
                   and stats["realized_pnl"] > 0
@@ -467,7 +499,7 @@ def evaluate_and_evolve(conn: sqlite3.Connection, date: str, run_slot: str,
 
     active_by_channel = {
         channel: db.get_active_strategies(conn, channel=channel)
-        for channel in (*config.EVOLVING_CHANNELS, "NEWS")
+        for channel in (*config.EVOLVING_CHANNELS, "NEWS", "EXPR")
     }
     all_active = [s for rows in active_by_channel.values() for s in rows]
     capital_weights = _capital_weights(all_active, ledger_stats)

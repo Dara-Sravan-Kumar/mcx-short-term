@@ -183,6 +183,26 @@ CREATE TABLE IF NOT EXISTS strategies (
   retired_reason TEXT
 );
 
+-- Phase 3/4 discovery + synthesis audit log (one row per candidate outcome).
+CREATE TABLE IF NOT EXISTS discovery_log (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  date TEXT NOT NULL,
+  kind TEXT NOT NULL,                 -- REGISTERED / REJECTED / FLAGGED
+  origin TEXT,                        -- web:top / web:latest / mixer:crossover / ...
+  name TEXT,
+  direction TEXT,
+  entry_expr TEXT,
+  needs_indicator TEXT,              -- set for FLAGGED (needs indicator we lack)
+  gate_passed INTEGER,
+  gate_reason TEXT,
+  gate_trades INTEGER,
+  gate_oos_pf REAL,
+  variant_key TEXT,                  -- set when REGISTERED
+  source_url TEXT,
+  rationale TEXT,
+  created_at TEXT DEFAULT (datetime('now'))
+);
+
 CREATE TABLE IF NOT EXISTS strategy_daily_context (
   id INTEGER PRIMARY KEY AUTOINCREMENT,
   date TEXT NOT NULL,
@@ -677,6 +697,37 @@ def insert_strategy(conn: sqlite3.Connection, strategy: dict) -> int:
     )
     conn.commit()
     return cur.lastrowid
+
+
+_DISCOVERY_COLS = ("date kind origin name direction entry_expr needs_indicator "
+                   "gate_passed gate_reason gate_trades gate_oos_pf variant_key "
+                   "source_url rationale").split()
+
+
+def insert_discovery_log(conn: sqlite3.Connection, row: dict) -> int:
+    cur = conn.execute(
+        f"INSERT INTO discovery_log ({','.join(_DISCOVERY_COLS)}) "
+        f"VALUES ({','.join('?' * len(_DISCOVERY_COLS))})",
+        [row.get(c) for c in _DISCOVERY_COLS],
+    )
+    conn.commit()
+    return cur.lastrowid
+
+
+def get_discovery_log(conn: sqlite3.Connection, limit: int = 100,
+                      kind: str | None = None) -> list[sqlite3.Row]:
+    if kind:
+        return conn.execute(
+            "SELECT * FROM discovery_log WHERE kind=? ORDER BY id DESC LIMIT ?",
+            (kind, limit)).fetchall()
+    return conn.execute(
+        "SELECT * FROM discovery_log ORDER BY id DESC LIMIT ?", (limit,)).fetchall()
+
+
+def count_discovery_runs_today(conn: sqlite3.Connection, date: str) -> int:
+    """How many discovery outcomes were logged today (throttle/once-a-day gate)."""
+    return conn.execute(
+        "SELECT COUNT(*) FROM discovery_log WHERE date=?", (date,)).fetchone()[0]
 
 
 def retire_strategy(conn: sqlite3.Connection, variant_key: str, reason: str, date: str) -> None:

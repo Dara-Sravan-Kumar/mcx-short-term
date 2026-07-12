@@ -10,7 +10,7 @@ import sqlite3
 from dataclasses import dataclass
 
 import config
-from mcxbot import db, strategy_engine
+from mcxbot import db, strategy_engine, strategy_expr
 from mcxbot.indicators import Snapshot, derive_target_stop
 
 
@@ -410,6 +410,28 @@ def _breakout_52w_rationale(s, rr, sent, notes, direction):
 
 
 # ---------------------------------------------------------------------------
+# EXPR channel — data-driven strategies discovered/mixed as safe expressions.
+# Each variant's params_json carries {entry_expr, direction, ...}; the gate
+# evaluates the expression (direction-explicit) through the whitelist-only AST
+# interpreter. Runtime errors are already swallowed to False in eval_expr.
+# ---------------------------------------------------------------------------
+
+def _passes_expr(s: Snapshot, params: dict, context: dict | None = None,
+                 direction: str = "LONG") -> bool:
+    if direction != params.get("direction", "LONG"):
+        return False
+    expr = params.get("entry_expr")
+    if not expr:
+        return False
+    return strategy_expr.eval_expr(expr, s)
+
+
+def _expr_rationale(s, rr, sent, notes, direction):
+    base = f"[{_tag(s, direction)}] DISCOVERED strategy; R:R {rr:.1f}"
+    return base + ("; " + ", ".join(notes) if notes else "")
+
+
+# ---------------------------------------------------------------------------
 # Shared scan skeleton
 # ---------------------------------------------------------------------------
 
@@ -502,6 +524,8 @@ _CHANNEL_SCANS = {
                        "min_reward_risk", _volume_profile_rationale, None),
     "BREAKOUT_52W": (config.MAX_BREAKOUT_52W_PICKS_PER_DAY, _passes_breakout_52w,
                      "min_reward_risk", _breakout_52w_rationale, None),
+    "EXPR": (config.MAX_EXPR_PICKS_PER_DAY, _passes_expr,
+             "min_reward_risk", _expr_rationale, None),
 }
 
 

@@ -210,6 +210,12 @@ BREAKOUT52W_MIN_REWARD_RISK = 1.5
 MAX_BREAKOUT_52W_PICKS_PER_DAY = None
 
 # ---------------------------------------------------------------------------
+# EXPR channel — data-driven strategies discovered from the web / bred by the
+# genetic mixer, evaluated as safe whitelist-only expressions (strategy_expr.py).
+# ---------------------------------------------------------------------------
+MAX_EXPR_PICKS_PER_DAY = None
+
+# ---------------------------------------------------------------------------
 # Macro regime (feeds strategy_daily_context, sentiment prompt, toggles)
 # ---------------------------------------------------------------------------
 GLOBAL_CRASH_THRESHOLD_PCT = -2.0   # S&P single-day return below this = crash cue
@@ -322,6 +328,30 @@ EVOLVING_CHANNELS = (
     "TECHNICAL", "PULLBACK", "ORDERFLOW", "LIQUIDITY_SWEEP",
     "FVG", "ANCHORED_VWAP", "VOLUME_PROFILE", "BREAKOUT_52W",
 )
+
+# ---------------------------------------------------------------------------
+# Strategy discovery + synthesis pipeline (STRATEGY_DISCOVERY_SPEC.md).
+# EXPR variants are PROPOSED by the web discoverer (Phase 3) + genetic mixer
+# (Phase 4), must clear the out-of-sample backtest gate (Phase 2), then compete
+# in the same self-evolving fleet as everything else. Discovery only proposes;
+# paper trades are the real judge. Everything stays paper (PLACE_ORDER_ENABLED).
+# ---------------------------------------------------------------------------
+DISCOVERY_ENABLED = True
+DISCOVERY_HORIZON_MIN_DAYS = 2       # reject faster-than-swing ideas
+DISCOVERY_HORIZON_MAX_DAYS = MAX_HOLDING_DAYS   # reject longer-than-swing ideas
+# Throttle: small universe + slow graduation -> cap how many NEW EXPR variants
+# enter per day so the fleet is never flooded with un-provable candidates.
+DISCOVERY_MAX_NEW_PER_DAY = 2        # from the web discoverer
+MIXER_MAX_NEW_PER_DAY = 2            # from the genetic mixer
+EXPR_FLEET_MAX = 12                  # hard ceiling on live EXPR variants at once
+
+# Backtest gate (Phase 2) — the overfitting defense.
+GATE_MIN_PROFIT_FACTOR = 1.2         # on held-out / validation data
+GATE_MIN_TRADES = 12                 # need enough trades to trust the PF
+GATE_VALIDATION_FRACTION = 0.35      # tail fraction held out of sample
+GATE_MIN_REGIME_WINDOWS = 2          # PF must hold across >=N non-overlapping windows
+GATE_REGIME_MIN_PROFIT_FACTOR = 1.0  # each window must at least not lose money
+DISCOVERY_LLM_MODEL = "sonnet"       # translate web strategies -> EXPR specs
 # Test-max mode (the 20L book easily funds it): grow each channel's fleet toward
 # more competing parameter variants, capped at 6/channel -> up to 8*6 + NEWS = 49
 # variants. At ~2 small positions each that is ~full-book utilization; the

@@ -21,6 +21,7 @@ ticks. Backtest figures are as of the last `python run_backtest.py`.
 """
 from __future__ import annotations
 
+import json
 import sqlite3
 
 import pandas as pd
@@ -534,6 +535,59 @@ def live_broker_gate() -> None:
 # ---------------------------------------------------------------------------
 # Dispatch — sidebar picks Live/Paper/Analysis; a top tab bar holds the views
 # ---------------------------------------------------------------------------
+def render_discovery() -> None:
+    st.header("🔬 Strategy Discovery & Synthesis")
+    st.caption(
+        "Strategies found on the web (two lanes: top/proven + latest/emerging) "
+        "and bred by the genetic mixer, expressed as safe whitelist-only "
+        "expressions (EXPR channel). Every candidate must clear the out-of-sample "
+        "backtest gate before it trades. Discovery proposes; paper trades judge.")
+
+    expr = rows_to_df(conn.execute(
+        "SELECT variant_key, origin, params_json, created_at FROM strategies "
+        "WHERE channel='EXPR' AND status='ACTIVE' ORDER BY id DESC").fetchall())
+    log = rows_to_df(conn.execute(
+        "SELECT date, kind, origin, name, direction, entry_expr, needs_indicator, "
+        "gate_reason, gate_trades, gate_oos_pf, variant_key FROM discovery_log "
+        "ORDER BY id DESC LIMIT 300").fetchall())
+
+    c1, c2, c3, c4 = st.columns(4)
+    c1.metric("Active EXPR variants", len(expr))
+    if not log.empty:
+        c2.metric("Registered", int((log["kind"] == "REGISTERED").sum()))
+        c3.metric("Rejected by gate", int((log["kind"] == "REJECTED").sum()))
+        c4.metric("Flagged (need indicator)", int((log["kind"] == "FLAGGED").sum()))
+
+    st.subheader("Live discovered strategies")
+    if expr.empty:
+        st.info("No discovered strategies yet — the daily pipeline registers "
+                "gate-passing winners as it runs.")
+    else:
+        rows = []
+        for _, r in expr.iterrows():
+            try:
+                spec = json.loads(r["params_json"]) if r["params_json"] else {}
+            except Exception:
+                spec = {}
+            rows.append({"variant": r["variant_key"], "direction": spec.get("direction"),
+                         "entry_expr": spec.get("entry_expr"), "source": r["origin"],
+                         "since": r["created_at"]})
+        st.dataframe(pd.DataFrame(rows), use_container_width=True, hide_index=True)
+
+    st.subheader("Discovery log — registered / rejected / flagged")
+    if log.empty:
+        st.info("Nothing logged yet. The pipeline runs once/day on anchor runs.")
+    else:
+        st.dataframe(log, use_container_width=True, hide_index=True)
+        flagged = log[log["kind"] == "FLAGGED"]
+        if not flagged.empty:
+            st.subheader("🚩 Needs indicators we don't compute (human review)")
+            st.caption("Published strategies that require data the bot doesn't "
+                       "have (COT, term structure, seasonality, ...). Not auto-run.")
+            st.dataframe(flagged[["date", "name", "needs_indicator", "origin"]],
+                         use_container_width=True, hide_index=True)
+
+
 if view.startswith("🟢"):
     st.title("🟢 Live — real trading")
     tab_ready, tab_broker = st.tabs(["Readiness", "Broker & Gate"])
@@ -554,13 +608,15 @@ elif view.startswith("📝"):
         _render_strategy_ledger()
 else:
     st.title("📊 Analysis")
-    tab_summary, tab_history, tab_backtest = st.tabs(
-        ["Summary", "History", "Backtest"])
+    tab_summary, tab_history, tab_backtest, tab_discovery = st.tabs(
+        ["Summary", "History", "Backtest", "🔬 Discovery"])
     with tab_summary:
         render_summary()
     with tab_history:
         render_historical()
     with tab_backtest:
         render_backtest()
+    with tab_discovery:
+        render_discovery()
 
 conn.close()
