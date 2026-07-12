@@ -443,6 +443,17 @@ FYERS_DATA_BASE = "https://api-t1.fyers.in/data"
 FYERS_TIMEOUT = 20             # seconds per REST call
 FYERS_HISTORY_DAYS = 360       # <= 366-day per-request limit on daily candles
 
+# Sibling Fyers bots that share this same Fyers app but keep their OWN token
+# file/format. The daily login (fyers_login.py) writes each one too, so ONE
+# login covers all of them. Each: {path, format}. format "saved_at" writes
+# {access_token, refresh_token, saved_at:<ISO>}; "issued" writes
+# {access_token, refresh_token, issued:<YYYY-MM-DD>} (this bot's own format).
+# Best-effort: a write failure warns but never blocks the login.
+FYERS_EXTRA_TOKEN_TARGETS = [
+    {"path": r"C:\Users\srava\stocks-intraday\data\cache\fyers_tokens.json",
+     "format": "saved_at"},    # stocks-intraday uses bot/fyers_auth.py
+]
+
 
 def fyers_settings() -> dict:
     """Read Fyers API credentials from the environment (after load_dotenv)."""

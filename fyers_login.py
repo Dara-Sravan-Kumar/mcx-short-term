@@ -146,11 +146,34 @@ def main() -> int:
         "refresh_token": data.get("refresh_token", ""),
         "issued": datetime.now().strftime("%Y-%m-%d"),
     })
+    _write_sibling_tokens(data["access_token"], data.get("refresh_token", ""))
     print("\nSuccess - tokens saved to " + str(config.DATA_DIR / "fyers_token.json"))
     print("Today's runs (incl. the 09:00 discovery) will now use real Fyers MCX "
           "candles. Fyers disabled auto-refresh (SEBI), so re-run this each "
           "trading morning.")
     return 0
+
+
+def _write_sibling_tokens(access_token: str, refresh_token: str) -> None:
+    """Write the fresh token to sibling Fyers bots that share this app but keep
+    their own file/format, so one login covers them all. Best-effort per target."""
+    import json
+    from pathlib import Path
+    now = datetime.now()
+    for target in getattr(config, "FYERS_EXTRA_TOKEN_TARGETS", []):
+        path = Path(target["path"])
+        if target.get("format") == "saved_at":
+            payload = {"access_token": access_token, "refresh_token": refresh_token,
+                       "saved_at": now.isoformat(timespec="seconds")}
+        else:
+            payload = {"access_token": access_token, "refresh_token": refresh_token,
+                       "issued": now.strftime("%Y-%m-%d")}
+        try:
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_text(json.dumps(payload, indent=2), encoding="utf-8")
+            print(f"  also wrote token for sibling bot: {path}")
+        except OSError as exc:
+            print(f"  WARNING: could not write sibling token {path} ({exc})")
 
 
 def _prompt_for_code() -> str:
