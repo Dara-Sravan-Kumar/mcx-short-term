@@ -329,17 +329,19 @@ def render_summary() -> None:
 # ===========================================================================
 # 🔬 BACKTEST
 # ===========================================================================
-def _launch_backtest() -> None:
-    """Kick off run_backtest.py in the background (writes new backtest_* rows)."""
+def _launch_backtest(period: str, note: str | None = None) -> None:
+    """Kick off run_backtest.py over `period` in the background."""
     import subprocess
     import sys
+    cmd = [sys.executable, "run_backtest.py", "--period", period]
+    if note:
+        cmd += ["--note", note]
     try:
-        subprocess.Popen([sys.executable, "run_backtest.py"],
-                         cwd=str(config.PROJECT_ROOT),
+        subprocess.Popen(cmd, cwd=str(config.PROJECT_ROOT),
                          stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
-        st.success("Backtest started in the background. It fetches history and "
-                   "simulates every channel + discovered EXPR variant — refresh "
-                   "in ~1–2 minutes to see the new run appear below.")
+        st.success(f"Backtest started over **{period}** of history in the "
+                   "background. It simulates every channel + discovered EXPR "
+                   "variant — refresh in ~1–2 minutes to see the new run below.")
     except Exception as exc:
         st.error(f"Could not launch backtest: {exc}")
 
@@ -349,8 +351,12 @@ def render_backtest() -> None:
                "Discovered EXPR strategies are auto-backtested at registration; this "
                "runs a fresh full-fleet backtest on demand.")
 
-    if st.button("▶️ Run a fresh backtest now"):
-        _launch_backtest()
+    col_period, col_btn = st.columns([1, 2])
+    period = col_period.selectbox(
+        "History period", ["6mo", "1y", "2y", "3y", "5y", "max"],
+        index=1, help="How much daily history to fetch and simulate over.")
+    if col_btn.button(f"▶️ Run a fresh backtest ({period})"):
+        _launch_backtest(period, note=f"dashboard {period}")
 
     runs = db.get_backtest_runs(conn, limit=30)
     if not runs:
