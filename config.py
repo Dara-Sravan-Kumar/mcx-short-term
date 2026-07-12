@@ -311,19 +311,23 @@ STRATEGY_RETIREMENT_WIN_RATE_FLOOR = 35.0
 STRATEGY_GRADUATE_MIN_TRADES = 50
 STRATEGY_GRADUATE_WIN_RATE = 55.0
 STRATEGY_MIN_CAPITAL_WEIGHT_PCT = 5.0
-STRATEGY_MAX_CAPITAL_WEIGHT_PCT = 40.0
-STRATEGY_WILDCARD_INTERVAL_DAYS = 7
-STRATEGY_FLEET_SIZE = 2
-STRATEGY_FLEET_MAX = 4
+STRATEGY_MAX_CAPITAL_WEIGHT_PCT = 25.0   # cap any single strategy's book share so the
+                                         # large fleet stays broadly tested (was 40)
+STRATEGY_WILDCARD_INTERVAL_DAYS = 3   # fill the fleet faster (was 7) for test-max mode
+STRATEGY_FLEET_SIZE = 4
+STRATEGY_FLEET_MAX = 6
 STRATEGY_LLM_MODEL = "sonnet"
 
 EVOLVING_CHANNELS = (
     "TECHNICAL", "PULLBACK", "ORDERFLOW", "LIQUIDITY_SWEEP",
     "FVG", "ANCHORED_VWAP", "VOLUME_PROFILE", "BREAKOUT_52W",
 )
-# 9-commodity universe is small; start every fleet at 2 variants, cap at 4.
-STRATEGY_FLEET_SIZE_BY_CHANNEL = {ch: 2 for ch in EVOLVING_CHANNELS}
-STRATEGY_FLEET_MAX_BY_CHANNEL = {ch: 4 for ch in EVOLVING_CHANNELS}
+# Test-max mode (the 20L book easily funds it): grow each channel's fleet toward
+# more competing parameter variants, capped at 6/channel -> up to 8*6 + NEWS = 49
+# variants. At ~2 small positions each that is ~full-book utilization; the
+# capital-weight floor auto-relaxes (min(5%, 100/N)) so no strategy is starved.
+STRATEGY_FLEET_SIZE_BY_CHANNEL = {ch: 4 for ch in EVOLVING_CHANNELS}
+STRATEGY_FLEET_MAX_BY_CHANNEL = {ch: 6 for ch in EVOLVING_CHANNELS}
 
 # Guardrail bounds for LLM-proposed parameter variants (min, max) per channel.
 # One param set governs both directions (RSI gates mirror as 100-x for shorts).
