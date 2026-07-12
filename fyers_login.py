@@ -32,7 +32,8 @@ import requests
 from dotenv import load_dotenv
 
 import config
-from mcxbot.data_providers.fyers import app_id_hash, save_token_cache
+from mcxbot.data_providers.fyers import (app_id_hash, load_token_cache,
+                                          save_token_cache)
 
 
 def _is_localhost(uri: str) -> bool:
@@ -78,6 +79,7 @@ def _capture_via_local_server(redirect_uri: str, timeout: int = 300) -> str:
 
 
 def main() -> int:
+    auto = "--auto" in sys.argv[1:]   # scheduled launch: skip-if-fresh, no paste
     load_dotenv(config.PROJECT_ROOT / ".env")
     creds = config.fyers_settings()
     if not creds["app_id"] or not creds["secret_id"]:
@@ -86,6 +88,13 @@ def main() -> int:
         return 1
     if not creds["pin"]:
         print("WARNING: FYERS_PIN is empty in .env.")
+
+    if auto:
+        cache = load_token_cache()
+        today = datetime.now().strftime("%Y-%m-%d")
+        if cache and cache.get("access_token") and cache.get("issued") == today:
+            print("Fyers token already fresh for today - nothing to do.")
+            return 0
 
     auth_url = (f"{config.FYERS_API_BASE}/generate-authcode"
                 f"?client_id={quote_plus(creds['app_id'])}"
@@ -102,8 +111,16 @@ def main() -> int:
         # zero copy-paste: catch the redirect on localhost
         auth_code = _capture_via_local_server(creds["redirect_uri"])
         if not auth_code:
+            if auto:
+                print("Login not completed before timeout - will retry on the "
+                      "next trigger (or double-click the shortcut).")
+                return 1
             print("Timed out waiting for the redirect. Paste it manually below.")
             auth_code = _prompt_for_code()
+    elif auto:
+        print("Auto mode needs a localhost redirect URI to capture the code; "
+              "run the login manually to paste instead.")
+        return 1
     else:
         print("\nAfter logging in you'll land on the redirect page. Paste the "
               "ENTIRE redirect URL (or just the auth code) here.\n")
