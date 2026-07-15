@@ -1,16 +1,21 @@
-"""Read-only web dashboard for MCXBot — three top-level views over the same
-SQLite state, each with its own tab bar:
+"""Read-only web dashboard for MCXBot — TWO top-level views over the same
+SQLite state, each with its own neatly-organised tab bar:
 
   🟢 Live (real) — REAL-money trading. Off in v1 (PLACE_ORDER_ENABLED=False):
                    real orders route through mcxbot/broker.py only for strategy
-                   variants that graduate off the paper book. This view tracks
-                   graduation readiness and the broker/gate status — it lights
-                   up once the model is proven and real trading is switched on.
-  📝 Paper       — the paper book that is running NOW: current positions,
-                   active picks, macro context/events, and the strategy fleet.
-  📊 Analysis    — look back and validate: aggregate performance summary, full
-                   history (equity curve, run log, closed trades), and the
-                   walk-forward Backtest (run_backtest.py).
+                   variants that graduate off the paper book. Tabs: Readiness,
+                   Broker & Gate.
+  📝 Paper       — the paper book. Tabs:
+                     • Summary    — realized & unrealized P&L headline + events
+                                    on the commodities you currently hold.
+                     • Open Book  — every open position with margin blocked,
+                                    current price, and current P&L.
+                     • Closed Book— realized trades + attribution.
+                     • Fleet      — the complete strategy-fleet analysis.
+                     • Events     — macro context + all tagged events analysis.
+                     • History    — equity curve, run log, tracking.
+                     • Backtest   — walk-forward strategy comparison.
+                     • Discovery  — discovered/bred strategies.
 
 Run with:  .venv\\Scripts\\python.exe -m streamlit run dashboard_web.py
 
@@ -55,7 +60,7 @@ conn = get_connection()
 st.sidebar.title("🛢️ MCXBot")
 view = st.sidebar.radio(
     "View",
-    ["🟢 Live (real)", "📝 Paper", "📊 Analysis"],
+    ["🟢 Live (real)", "📝 Paper"],
     label_visibility="collapsed",
 )
 if st.sidebar.button("🔄 Refresh data"):
@@ -77,47 +82,6 @@ st.sidebar.caption("Paper trading only — real orders "
 # ===========================================================================
 # 📡 LIVE — current market read as of the last run
 # ===========================================================================
-def live_overview() -> None:
-    st.subheader("Current state — as of the last run")
-    if last_run:
-        st.caption(
-            f"As of **{last_run['run_date']} {last_run['run_slot']}** (finished "
-            f"{last_run['finished_at']}) · provider {last_run['provider']} · "
-            f"{last_run['new_picks']} new picks · {last_run['exits']} exits"
-        )
-
-    equity_row = db.get_latest_equity_row(conn)
-    book = db.get_paper_book(conn)
-    active_picks = rows_to_df(db.get_active_picks(conn))
-    open_pos = rows_to_df(db.get_open_paper_positions(conn))
-    if equity_row and book:
-        total_return_pct = (equity_row["equity"] - book["starting_cash"]) / book["starting_cash"] * 100
-        c1, c2, c3, c4 = st.columns(4)
-        c1.metric("Book Equity", f"₹{equity_row['equity']:,.0f}", f"{total_return_pct:+.2f}%")
-        c2.metric("Unrealized P&L", f"₹{equity_row['unrealized_pnl']:+,.0f}")
-        c3.metric("Open Positions", f"{equity_row['open_positions']}")
-        c4.metric("Active Picks", f"{len(active_picks)}")
-        st.caption("Performance history and backtests are under the **Analysis** view.")
-
-    st.subheader("Open Paper Positions")
-    if not open_pos.empty:
-        st.dataframe(open_pos[["commodity", "direction", "strategy", "lots",
-                               "trade_symbol", "entry_fill_price", "margin_blocked",
-                               "target_price", "stop_price", "entry_date"]],
-                     width="stretch", hide_index=True)
-    else:
-        st.caption("No open paper positions.")
-
-    st.subheader("Active Picks")
-    if not active_picks.empty:
-        st.dataframe(active_picks[["commodity", "direction", "channel", "entry_price",
-                                   "target_price", "stop_price", "rsi_at_entry",
-                                   "entry_date", "rationale"]],
-                     width="stretch", hide_index=True)
-    else:
-        st.caption("No active picks.")
-
-
 def live_macro_events() -> None:
     st.subheader("Macro Context")
     ctx = db.get_latest_market_context(conn)
@@ -182,148 +146,6 @@ def _render_strategy_ledger() -> None:
         with st.expander(f"Retired variants ({len(retired)})"):
             st.dataframe(retired[["channel", "variant_key", "retired_at", "retired_reason",
                                   "parent_variant_key"]], width="stretch", hide_index=True)
-
-
-# ===========================================================================
-# 📜 HISTORICAL
-# ===========================================================================
-def render_historical() -> None:
-    st.caption("Everything over time — equity curve, run log, and every closed trade.")
-
-    st.header("Equity Curve")
-    equity_curve = rows_to_df(db.get_equity_curve(conn))
-    if not equity_curve.empty:
-        equity_curve["run"] = equity_curve["date"] + " " + equity_curve["run_slot"]
-        st.line_chart(equity_curve.set_index("run")[["equity", "cash"]])
-        st.caption(f"{len(equity_curve)} equity points logged · "
-                   f"{equity_curve['date'].min()} → {equity_curve['date'].max()}")
-    else:
-        st.info("Equity curve appears after a couple of runs.")
-
-    st.header("Run Log")
-    runs = rows_to_df(conn.execute(
-        "SELECT run_date, run_slot, provider, commodities_scanned, new_picks, "
-        "exits, warnings, started_at, finished_at FROM run_log "
-        "ORDER BY id DESC LIMIT 200").fetchall())
-    if not runs.empty:
-        st.dataframe(runs, width="stretch", hide_index=True, height=280)
-    else:
-        st.caption("No runs logged yet.")
-
-    st.header("All Closed Picks")
-    closed = rows_to_df(conn.execute(
-        "SELECT commodity, direction, channel, status, entry_date, exit_date, "
-        "entry_price, exit_price, exit_reason FROM picks WHERE status != 'ACTIVE' "
-        "ORDER BY exit_date DESC, id DESC").fetchall())
-    if not closed.empty:
-        sign = closed["direction"].map(lambda d: 1 if d == "LONG" else -1)
-        closed["pnl_%"] = ((closed["exit_price"] - closed["entry_price"])
-                           / closed["entry_price"] * 100 * sign).round(2)
-        st.dataframe(closed, width="stretch", hide_index=True, height=320)
-    else:
-        st.caption("No closed picks yet.")
-
-    st.header("All Closed Paper Trades")
-    closed_paper = rows_to_df(conn.execute(
-        "SELECT commodity, direction, strategy, lots, entry_date, exit_date, "
-        "entry_fill_price, exit_fill_price, realized_pnl, exit_reason "
-        "FROM paper_positions WHERE status='CLOSED' ORDER BY exit_date DESC, id DESC"
-    ).fetchall())
-    if not closed_paper.empty:
-        st.dataframe(closed_paper, width="stretch", hide_index=True, height=320)
-    else:
-        st.caption("No closed paper trades yet.")
-
-    st.header("Tracking History")
-    st.caption("Per-run snapshot of every pick and paper position (tracking_log).")
-    track = rows_to_df(conn.execute(
-        "SELECT date, run_slot, kind, commodity, channel, direction, price, "
-        "return_pct, sentiment, note FROM tracking_log ORDER BY date DESC, "
-        "run_slot DESC, kind, commodity LIMIT 500").fetchall())
-    if not track.empty:
-        st.dataframe(track, width="stretch", hide_index=True, height=360)
-    else:
-        st.caption("No tracking history yet.")
-
-
-# ===========================================================================
-# 📊 OVERALL SUMMARY
-# ===========================================================================
-def render_summary() -> None:
-    st.caption("Aggregate analytics — realized P&L, per-strategy and per-commodity attribution.")
-
-    book = db.get_paper_book(conn)
-    eq = db.get_latest_equity_row(conn)
-    pick_stats = db.get_closed_picks_stats(conn)
-    realized_cum = db.get_realized_pnl_cum(conn)
-
-    st.header("Headline")
-    c1, c2, c3, c4 = st.columns(4)
-    if eq and book:
-        c1.metric("Book Equity", f"₹{eq['equity']:,.0f}",
-                  f"{(eq['equity'] / book['starting_cash'] - 1) * 100:+.2f}%")
-    else:
-        c1.metric("Book Equity", "-")
-    c2.metric("Realized P&L (cum)", f"₹{realized_cum:+,.0f}")
-    c3.metric("Closed Picks", f"{pick_stats['closed']}",
-              f"{pick_stats['win_rate']:.0f}% win" if pick_stats["closed"] else None)
-    c4.metric("Avg Win / Avg Loss",
-              f"{pick_stats['avg_win']:+.2f}% / {pick_stats['avg_loss']:+.2f}%"
-              if pick_stats["closed"] else "-")
-
-    st.header("Per-Strategy Attribution (paper book)")
-    st.caption("Realized performance of every strategy variant over the live paper book.")
-    ledger = db.get_strategy_ledger_stats(conn)
-    if ledger:
-        rows = [{
-            "Strategy": k, "Closed": v["closed"], "Wins": v["wins"],
-            "Win Rate %": round(v["win_rate"], 1),
-            "Profit Factor": _pf(v["profit_factor"]),
-            "Realized P&L": round(v["realized_pnl"], 0),
-        } for k, v in ledger.items()]
-        df = pd.DataFrame(rows).sort_values("Realized P&L", ascending=False)
-        st.dataframe(df, width="stretch", hide_index=True)
-        chart = df[df["Closed"] > 0].set_index("Strategy")["Realized P&L"]
-        if not chart.empty:
-            st.bar_chart(chart)
-    else:
-        st.caption("No closed paper trades yet — attribution appears once trades close.")
-
-    st.header("Per-Commodity Attribution (closed picks)")
-    rows = conn.execute(
-        """SELECT commodity, direction, entry_price, exit_price FROM picks
-           WHERE status != 'ACTIVE' AND exit_price IS NOT NULL""").fetchall()
-    if rows:
-        agg: dict[str, dict] = {}
-        for r in rows:
-            sign = 1 if r["direction"] == "LONG" else -1
-            pnl = sign * (r["exit_price"] - r["entry_price"]) / r["entry_price"] * 100
-            a = agg.setdefault(r["commodity"], {"trades": 0, "wins": 0, "sum": 0.0})
-            a["trades"] += 1
-            a["wins"] += 1 if pnl > 0 else 0
-            a["sum"] += pnl
-        df = pd.DataFrame([{
-            "Commodity": c, "Trades": a["trades"],
-            "Win Rate %": round(a["wins"] / a["trades"] * 100, 1),
-            "Total P&L %": round(a["sum"], 2),
-            "Avg P&L %": round(a["sum"] / a["trades"], 2),
-        } for c, a in agg.items()]).sort_values("Total P&L %", ascending=False)
-        st.dataframe(df, width="stretch", hide_index=True)
-        st.bar_chart(df.set_index("Commodity")["Total P&L %"])
-        best, worst = df.iloc[0], df.iloc[-1]
-        st.caption(f"Best: **{best['Commodity']}** ({best['Total P&L %']:+.1f}%) · "
-                   f"Worst: **{worst['Commodity']}** ({worst['Total P&L %']:+.1f}%)")
-    else:
-        st.caption("No closed picks yet.")
-
-    st.header("Exit-Reason Breakdown")
-    reasons = conn.execute(
-        "SELECT status, COUNT(*) n FROM picks WHERE status != 'ACTIVE' GROUP BY status"
-    ).fetchall()
-    if reasons:
-        st.bar_chart(pd.DataFrame([dict(r) for r in reasons]).set_index("status")["n"])
-    else:
-        st.caption("No closed picks yet.")
 
 
 # ===========================================================================
@@ -611,11 +433,11 @@ def render_fleet_analysis() -> None:
             .agg(variants=("variant", "count"), trades=("trades", "sum"),
                  realized_pnl=("realized_pnl", "sum"))
             .reset_index().sort_values("realized_pnl", ascending=False))
-    st.dataframe(roll, use_container_width=True, hide_index=True)
+    st.dataframe(roll, width="stretch", hide_index=True)
 
     st.subheader("All active variants (ranked by paper P&L)")
     df = df.sort_values(["realized_pnl", "trades"], ascending=False)
-    st.dataframe(df, use_container_width=True, hide_index=True)
+    st.dataframe(df, width="stretch", hide_index=True)
 
 
 def render_discovery() -> None:
@@ -655,22 +477,232 @@ def render_discovery() -> None:
             rows.append({"variant": r["variant_key"], "direction": spec.get("direction"),
                          "entry_expr": spec.get("entry_expr"), "source": r["origin"],
                          "since": r["created_at"]})
-        st.dataframe(pd.DataFrame(rows), use_container_width=True, hide_index=True)
+        st.dataframe(pd.DataFrame(rows), width="stretch", hide_index=True)
 
     st.subheader("Discovery log — registered / rejected / flagged")
     if log.empty:
         st.info("Nothing logged yet. The pipeline runs once/day on anchor runs.")
     else:
-        st.dataframe(log, use_container_width=True, hide_index=True)
+        st.dataframe(log, width="stretch", hide_index=True)
         flagged = log[log["kind"] == "FLAGGED"]
         if not flagged.empty:
             st.subheader("🚩 Needs indicators we don't compute (human review)")
             st.caption("Published strategies that require data the bot doesn't "
                        "have (COT, term structure, seasonality, ...). Not auto-run.")
             st.dataframe(flagged[["date", "name", "needs_indicator", "origin"]],
-                         use_container_width=True, hide_index=True)
+                         width="stretch", hide_index=True)
 
 
+# ===========================================================================
+# 📝 PAPER — Summary / Open Book / Closed Book (the reorganised core)
+# ===========================================================================
+def _num(df: pd.DataFrame, col: str) -> pd.Series:
+    """Numeric view of a column that may be missing or all-NULL (fresh book)."""
+    if col not in df.columns:
+        return pd.Series([float("nan")] * len(df), index=df.index)
+    return pd.to_numeric(df[col], errors="coerce")
+
+
+def paper_summary() -> None:
+    st.subheader("Paper book — summary")
+    book = db.get_paper_book(conn)
+    eq = db.get_latest_equity_row(conn)
+    realized_cum = db.get_realized_pnl_cum(conn)
+    open_pos = rows_to_df(db.get_open_paper_positions(conn))
+    paper_stats = db.get_paper_stats(conn)
+    total_closed = sum(v["closed"] for v in paper_stats.values())
+    total_wins = sum(v["wins"] for v in paper_stats.values())
+    win_rate = (total_wins / total_closed * 100) if total_closed else 0.0
+    unreal = eq["unrealized_pnl"] if eq else 0.0
+
+    c1, c2, c3, c4, c5 = st.columns(5)
+    if eq and book:
+        c1.metric("Book Equity", f"₹{eq['equity']:,.0f}",
+                  f"{(eq['equity'] / book['starting_cash'] - 1) * 100:+.2f}%")
+    elif book:
+        c1.metric("Book Equity", f"₹{book['cash']:,.0f}")
+    else:
+        c1.metric("Book Equity", "-")
+    c2.metric("Realized P&L (cum)", f"₹{realized_cum:+,.0f}")
+    c3.metric("Unrealized P&L", f"₹{unreal:+,.0f}")
+    c4.metric("Open Positions", f"{len(open_pos)}")
+    c5.metric("Closed Trades", f"{total_closed}",
+              f"{win_rate:.0f}% win" if total_closed else None)
+
+    if book:
+        margin = eq["margin_blocked"] if eq else 0.0
+        st.caption(f"Starting ₹{book['starting_cash']:,.0f} · Cash "
+                   f"₹{book['cash']:,.0f} · Margin blocked ₹{margin:,.0f}"
+                   + (f" · marked {eq['date']} {eq['run_slot']}" if eq else ""))
+
+    st.subheader("📰 Events on commodities you hold")
+    if open_pos.empty:
+        st.caption("Flat — no open positions, so no holding-specific events.")
+    else:
+        held = set(open_pos["commodity"])
+        events = rows_to_df(db.get_recent_events(conn, limit=100))
+        ev = (events[events["commodity"].isin(held)]
+              if not events.empty else pd.DataFrame())
+        if not ev.empty:
+            st.dataframe(ev[["date", "run_slot", "commodity", "event_type",
+                             "direction_hint", "confidence", "note"]].head(20),
+                         width="stretch", hide_index=True)
+        else:
+            st.caption("No tagged events for currently held commodities. "
+                       "Full events analysis is in the **Events** tab.")
+
+    st.subheader("Open positions at a glance")
+    if open_pos.empty:
+        st.caption("Flat — new positions book on the next real-MCX (Fyers) run.")
+    else:
+        g = open_pos.copy()
+        g["Current"] = _num(g, "last_ltp")
+        g["Current P&L"] = _num(g, "last_unrealized")
+        rename = {"commodity": "Commodity", "direction": "Dir", "strategy": "Strategy",
+                  "lots": "Lots", "margin_blocked": "Margin ₹", "entry_fill_price": "Entry"}
+        glance = g.rename(columns=rename)[
+            [v for v in rename.values() if v in g.rename(columns=rename).columns]
+            + ["Current", "Current P&L"]]
+        st.dataframe(glance, width="stretch", hide_index=True)
+        st.caption("Detailed margin / price / P&L is in the **Open Book** tab.")
+
+
+def paper_open_book() -> None:
+    st.subheader("Open Book — live positions")
+    st.caption("Every open paper position with margin blocked, current price and "
+               "current unrealized P&L (marked on the last real-MCX run).")
+    open_pos = rows_to_df(db.get_open_paper_positions(conn))
+    if open_pos.empty:
+        st.info("Flat — no open paper positions. New positions book on the next "
+                "real-MCX (Fyers) run; proxy runs no longer book trades.")
+        return
+
+    df = open_pos.copy()
+    sign = df["direction"].map(lambda d: 1 if d == "LONG" else -1)
+    ltp = _num(df, "last_ltp")
+    df["Current Price"] = ltp
+    df["Current P&L ₹"] = _num(df, "last_unrealized")
+    df["P&L %"] = ((ltp - df["entry_fill_price"]) / df["entry_fill_price"] * 100 * sign).round(2)
+    df["To Target %"] = (sign * (df["target_price"] - ltp) / ltp * 100).round(2)
+    df["To Stop %"] = (sign * (df["stop_price"] - ltp) / ltp * 100).round(2)
+
+    show = df.rename(columns={
+        "commodity": "Commodity", "direction": "Dir", "strategy": "Strategy",
+        "lots": "Lots", "lot_desc": "Lot", "trade_symbol": "Symbol",
+        "margin_blocked": "Margin ₹", "entry_fill_price": "Entry",
+        "target_price": "Target", "stop_price": "Stop", "entry_date": "Since",
+        "last_marked_at": "Marked",
+    })
+    cols = ["Commodity", "Dir", "Strategy", "Lots", "Lot", "Margin ₹", "Entry",
+            "Current Price", "Current P&L ₹", "P&L %", "Target", "To Target %",
+            "Stop", "To Stop %", "Since", "Marked"]
+    cols = [c for c in cols if c in show.columns]
+    st.dataframe(show[cols], width="stretch", hide_index=True)
+
+    total_margin = float(_num(df, "margin_blocked").sum())
+    total_pnl = _num(df, "last_unrealized").sum()
+    m1, m2, m3 = st.columns(3)
+    m1.metric("Total Margin Blocked", f"₹{total_margin:,.0f}")
+    m2.metric("Total Current P&L",
+              f"₹{total_pnl:+,.0f}" if pd.notna(total_pnl) else "— (awaiting MCX run)")
+    m3.metric("Open Positions", f"{len(df)}")
+    if _num(df, "last_ltp").isna().all():
+        st.caption("⏳ Current price / P&L show once the next **real-MCX (Fyers)** "
+                   "run marks these positions.")
+
+
+def paper_closed_book() -> None:
+    st.subheader("Closed Book — realized trades")
+    closed = rows_to_df(conn.execute(
+        "SELECT commodity, direction, strategy, lots, entry_date, exit_date, "
+        "entry_fill_price, exit_fill_price, realized_pnl, exit_reason "
+        "FROM paper_positions WHERE status='CLOSED' ORDER BY exit_date DESC, id DESC"
+    ).fetchall())
+    if closed.empty:
+        st.info("No closed paper trades yet.")
+        return
+
+    n = len(closed)
+    wins = int((closed["realized_pnl"] > 0).sum())
+    total = float(closed["realized_pnl"].sum())
+    avg_win = closed.loc[closed["realized_pnl"] > 0, "realized_pnl"].mean()
+    avg_loss = closed.loc[closed["realized_pnl"] <= 0, "realized_pnl"].mean()
+    c1, c2, c3, c4 = st.columns(4)
+    c1.metric("Closed Trades", f"{n}", f"{wins / n * 100:.0f}% win")
+    c2.metric("Total Realized P&L", f"₹{total:+,.0f}")
+    c3.metric("Avg Win", f"₹{avg_win:+,.0f}" if wins else "-")
+    c4.metric("Avg Loss", f"₹{avg_loss:+,.0f}" if n - wins else "-")
+
+    st.dataframe(closed, width="stretch", hide_index=True, height=340)
+
+    st.subheader("Per-commodity (realized paper P&L)")
+    agg = (closed.assign(win=(closed["realized_pnl"] > 0).astype(int))
+           .groupby("commodity")
+           .agg(Trades=("realized_pnl", "count"), Wins=("win", "sum"),
+                **{"Realized ₹": ("realized_pnl", "sum")})
+           .reset_index().rename(columns={"commodity": "Commodity"}))
+    agg["Win %"] = (agg["Wins"] / agg["Trades"] * 100).round(1)
+    agg = agg.sort_values("Realized ₹", ascending=False)
+    st.dataframe(agg[["Commodity", "Trades", "Win %", "Realized ₹"]],
+                 width="stretch", hide_index=True)
+    st.bar_chart(agg.set_index("Commodity")["Realized ₹"])
+
+    st.subheader("Exit-reason breakdown")
+    reasons = (closed["exit_reason"].str.split(":").str[0].value_counts()
+               .rename_axis("reason").reset_index(name="n"))
+    if not reasons.empty:
+        st.bar_chart(reasons.set_index("reason")["n"])
+
+
+def paper_fleet() -> None:
+    render_fleet_analysis()
+    st.divider()
+    st.subheader("Strategy ledger (active variants)")
+    _render_strategy_ledger()
+
+
+def paper_events() -> None:
+    live_macro_events()
+
+
+def paper_history() -> None:
+    st.caption("Everything over time — equity curve, run log, and per-run tracking.")
+
+    st.header("Equity Curve")
+    equity_curve = rows_to_df(db.get_equity_curve(conn))
+    if not equity_curve.empty:
+        equity_curve["run"] = equity_curve["date"] + " " + equity_curve["run_slot"]
+        st.line_chart(equity_curve.set_index("run")[["equity", "cash"]])
+        st.caption(f"{len(equity_curve)} equity points · "
+                   f"{equity_curve['date'].min()} → {equity_curve['date'].max()}")
+    else:
+        st.info("Equity curve appears after a couple of real-MCX runs.")
+
+    st.header("Run Log")
+    runs = rows_to_df(conn.execute(
+        "SELECT run_date, run_slot, provider, commodities_scanned, new_picks, "
+        "exits, warnings, started_at, finished_at FROM run_log "
+        "ORDER BY id DESC LIMIT 200").fetchall())
+    if not runs.empty:
+        st.dataframe(runs, width="stretch", hide_index=True, height=280)
+    else:
+        st.caption("No runs logged yet.")
+
+    st.header("Tracking History")
+    st.caption("Per-run snapshot of every pick and paper position (tracking_log).")
+    track = rows_to_df(conn.execute(
+        "SELECT date, run_slot, kind, commodity, channel, direction, price, "
+        "return_pct, sentiment, note FROM tracking_log ORDER BY date DESC, "
+        "run_slot DESC, kind, commodity LIMIT 500").fetchall())
+    if not track.empty:
+        st.dataframe(track, width="stretch", hide_index=True, height=360)
+    else:
+        st.caption("No tracking history yet.")
+
+
+# ---------------------------------------------------------------------------
+# Dispatch — sidebar picks Live/Paper; each view holds a neat tab bar
+# ---------------------------------------------------------------------------
 if view.startswith("🟢"):
     st.title("🟢 Live — real trading")
     tab_ready, tab_broker = st.tabs(["Readiness", "Broker & Gate"])
@@ -678,27 +710,24 @@ if view.startswith("🟢"):
         live_readiness()
     with tab_broker:
         live_broker_gate()
-elif view.startswith("📝"):
-    st.title("📝 Paper — running now")
-    tab_overview, tab_macro, tab_fleet = st.tabs(
-        ["Overview", "Macro & Events", "Strategy Fleet"])
-    with tab_overview:
-        live_overview()
-    with tab_macro:
-        live_macro_events()
-    with tab_fleet:
-        st.subheader("Strategy Fleet (active variants)")
-        _render_strategy_ledger()
 else:
-    st.title("📊 Analysis")
-    tab_fleet, tab_summary, tab_history, tab_backtest, tab_discovery = st.tabs(
-        ["🧬 Fleet", "Summary", "History", "Backtest", "🔬 Discovery"])
-    with tab_fleet:
-        render_fleet_analysis()
+    st.title("📝 Paper")
+    (tab_summary, tab_open, tab_closed, tab_fleet, tab_events,
+     tab_history, tab_backtest, tab_discovery) = st.tabs(
+        ["Summary", "Open Book", "Closed Book", "🧬 Fleet", "📰 Events",
+         "History", "Backtest", "🔬 Discovery"])
     with tab_summary:
-        render_summary()
+        paper_summary()
+    with tab_open:
+        paper_open_book()
+    with tab_closed:
+        paper_closed_book()
+    with tab_fleet:
+        paper_fleet()
+    with tab_events:
+        paper_events()
     with tab_history:
-        render_historical()
+        paper_history()
     with tab_backtest:
         render_backtest()
     with tab_discovery:
