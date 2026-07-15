@@ -302,6 +302,11 @@ def _migrate(conn: sqlite3.Connection) -> None:
     (CREATE TABLE IF NOT EXISTS never alters an existing table)."""
     _add_column_if_missing(conn, "paper_positions", "sentiment_at_entry", "REAL")
     _add_column_if_missing(conn, "paper_trades", "sentiment_at_entry", "REAL")
+    # per-position mark, refreshed each real-MCX run so a read-only dashboard can
+    # show current price / current unrealized P&L without recomputing live.
+    _add_column_if_missing(conn, "paper_positions", "last_ltp", "REAL")
+    _add_column_if_missing(conn, "paper_positions", "last_unrealized", "REAL")
+    _add_column_if_missing(conn, "paper_positions", "last_marked_at", "TEXT")
     conn.commit()
 
 
@@ -525,6 +530,15 @@ def get_open_paper_positions(conn: sqlite3.Connection) -> list[sqlite3.Row]:
     return conn.execute(
         "SELECT * FROM paper_positions WHERE status = 'OPEN' ORDER BY entry_date, commodity"
     ).fetchall()
+
+
+def update_position_mark(conn: sqlite3.Connection, position_id: int, ltp: float,
+                         unrealized: float, marked_at: str) -> None:
+    """Persist the latest mark for one open position (real-MCX runs only)."""
+    conn.execute(
+        "UPDATE paper_positions SET last_ltp = ?, last_unrealized = ?, "
+        "last_marked_at = ? WHERE id = ?",
+        (round(ltp, 2), round(unrealized, 2), marked_at, position_id))
 
 
 def get_open_paper_position(conn: sqlite3.Connection, commodity: str,

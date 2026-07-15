@@ -157,27 +157,21 @@ def test_fetch_history_no_token_returns_empty(monkeypatch):
 
 
 # -------------------------------------------------------------------- token
-def test_stale_token_triggers_refresh(monkeypatch, tmp_path):
+def test_stale_token_warns_no_network(monkeypatch, tmp_path):
+    # Fyers disabled programmatic refresh (SEBI), so a stale token can't be
+    # renewed by the bot: it must return None + warn to re-login, and must NOT
+    # make a doomed validate-refresh-token call.
     cache_file = tmp_path / "fyers_token.json"
     cache_file.write_text(json.dumps({
         "access_token": "old", "refresh_token": "refresh",
         "issued": "2020-01-01"}), encoding="utf-8")
     monkeypatch.setattr(fyers_mod, "TOKEN_CACHE", cache_file)
-
-    def fake_post(url, json=None, timeout=None):
-        assert url.endswith("/validate-refresh-token")
-        assert json["refresh_token"] == "refresh"
-        assert json["pin"] == "1234"
-        return _Resp({"s": "ok", "access_token": "new"})
-
-    monkeypatch.setattr(fyers_mod.requests, "post", fake_post)
+    monkeypatch.setattr(fyers_mod.requests, "post",
+                        lambda *a, **k: pytest.fail("stale token must not hit the network"))
+    warnings = []
     provider = FyersProvider(CREDS)
-    token = provider._ensure_token([])
-    assert token == "new"
-    saved = json.loads(cache_file.read_text(encoding="utf-8"))
-    assert saved["access_token"] == "new"
-    assert saved["issued"] == datetime.now().strftime("%Y-%m-%d")
-    assert saved["refresh_token"] == "refresh"   # kept for next time
+    assert provider._ensure_token(warnings) is None
+    assert any("fyers_login.py" in w for w in warnings)
 
 
 def test_fresh_token_used_without_refresh(monkeypatch, tmp_path):

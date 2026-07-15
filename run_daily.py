@@ -81,6 +81,17 @@ def main() -> int:
         return 1
     data_date = data_providers.latest_bar_date(histories, run_date)
 
+    # Paper booking uses REAL MCX prices only. The yfinance proxy quotes a
+    # different price scale than MCX contracts (e.g. ZINC proxy ~265 vs MCX
+    # ZINCMINI ~375); booking on proxy data and later marking on Fyers produced
+    # phantom P&L. So on proxy runs we still scan/alert on signals but do NOT
+    # open, close, or mark the paper book.
+    mcx_live = provider.name != "YF_PROXY"
+    if not mcx_live:
+        warnings.append("Paper book FROZEN this run: only proxy (non-MCX) data "
+                        "available — run fyers_login.py so real MCX prices book "
+                        "trades. Signals still scanned/alerted, no positions booked.")
+
     snapshots = {}
     for commodity, df in histories.items():
         try:
@@ -125,8 +136,9 @@ def main() -> int:
     closed = exits.evaluate_active_picks(conn, snapshots, histories, sentiments,
                                          run_date, warnings)
     # paper exits BEFORE new entries so freed margin/cash is available
-    paper_exits = paper.close_positions_for_exits(conn, closed, run_date,
-                                                  run_slot, warnings)
+    paper_exits = (paper.close_positions_for_exits(conn, closed, run_date,
+                                                   run_slot, warnings)
+                   if mcx_live else [])
 
     # ----------------------------------------------------------- strategy fleet
     print("Evaluating strategy fleet...")
@@ -182,9 +194,10 @@ def main() -> int:
         new_picks += signals.scan_channel_picks(conn, "EXPR", snapshots, sentiments,
                                                 run_date, context, top_n=args.top)
 
-    paper_entries = paper.open_positions_for_picks(
+    paper_entries = (paper.open_positions_for_picks(
         conn, new_picks, snapshots, run_date, run_slot, warnings,
         capital_weights=strategy_ledger["capital_weights"])
+        if mcx_live else [])
 
     # -------------------------------------------------------- active overview
     active_rows = []
@@ -202,7 +215,11 @@ def main() -> int:
         active_rows.append(row)
 
     stats = db.get_closed_picks_stats(conn)
-    paper_book = paper.mark_to_market(conn, snapshots, run_date, run_slot)
+    # On proxy runs, show the book but mark at entry (no P&L) and don't write the
+    # equity curve — proxy prices must never value MCX positions.
+    paper_book = (paper.mark_to_market(conn, snapshots, run_date, run_slot)
+                  if mcx_live
+                  else paper.mark_to_market(conn, {}, run_date, run_slot, write=False))
 
     # ------------------------------------------------- tracking history log
     for p in active_rows:

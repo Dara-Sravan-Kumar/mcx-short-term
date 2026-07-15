@@ -1,12 +1,16 @@
 """Fyers API v3 adapter — real MCX futures candles (data APIs are free).
 
-Auth model (documented v3 flow — no fragile TOTP scraping):
-- Bootstrap (~every 15 days when the refresh token dies): run
-  `python fyers_login.py`, log in via the browser, paste the auth code.
-  Access + refresh tokens land in data/fyers_token.json.
-- Every run: the cached access token expires daily, so when it was issued on
-  a previous day it is refreshed automatically with the refresh token +
-  FYERS_PIN (validate-refresh-token endpoint) and the cache is rewritten.
+Auth model (SEBI reality — no fragile TOTP scraping):
+- Fyers DISABLED programmatic token refresh: validate-refresh-token now returns
+  code -16 ("disabled to comply with SEBI regulations"), so the daily access
+  token CANNOT be renewed by the bot. A human interactive login is required
+  each trading day — there is no auto-refresh fallback.
+- Every trading morning: run `python fyers_login.py` (or the 08:45 scheduled
+  task / fyers_login.bat), log in via the browser. A fresh access token lands
+  in the token cache and is reused for the rest of that calendar day.
+- When the cached token is stale (issued on a prior day) the bot cannot fix it
+  itself — _ensure_token warns loudly to re-run fyers_login.py rather than
+  silently fetching without real MCX data.
 
 Flow per run (mirrors the Dhan adapter):
 1. Download (and cache for a day in data/) Fyers' MCX commodity symbol
@@ -79,38 +83,6 @@ def save_token_cache(cache: dict) -> None:
     path.write_text(json.dumps(cache, indent=2), encoding="utf-8")
 
 
-def refresh_access_token(creds: dict, cache: dict,
-                         warnings: list[str]) -> dict | None:
-    """Mint a fresh daily access token from the ~15-day refresh token."""
-    if not cache.get("refresh_token"):
-        warnings.append("Fyers: no refresh token cached - run fyers_login.py")
-        return None
-    if not creds["pin"]:
-        warnings.append("Fyers: FYERS_PIN not set in .env - cannot auto-refresh "
-                        "the daily access token")
-        return None
-    try:
-        resp = requests.post(
-            f"{config.FYERS_API_BASE}/validate-refresh-token",
-            json={"grant_type": "refresh_token",
-                  "appIdHash": app_id_hash(creds["app_id"], creds["secret_id"]),
-                  "refresh_token": cache["refresh_token"],
-                  "pin": creds["pin"]},
-            timeout=config.FYERS_TIMEOUT)
-        data = resp.json()
-        if resp.status_code >= 400 or data.get("s") != "ok" or not data.get("access_token"):
-            warnings.append(f"Fyers token refresh failed ({data.get('message', resp.status_code)}) "
-                            "- if the refresh token expired (~15 days), run fyers_login.py")
-            return None
-    except Exception as exc:
-        warnings.append(f"Fyers token refresh failed ({exc})")
-        return None
-    cache = {**cache, "access_token": data["access_token"],
-             "issued": datetime.now().strftime("%Y-%m-%d")}
-    save_token_cache(cache)
-    return cache
-
-
 class FyersProvider:
     name = "FYERS"
 
@@ -125,10 +97,18 @@ class FyersProvider:
                             "to authorize")
             return None
         today = datetime.now().strftime("%Y-%m-%d")
-        if force_refresh or cache.get("issued") != today or not cache.get("access_token"):
-            cache = refresh_access_token(self.creds, cache, warnings)
-            if cache is None:
-                return None
+        stale = cache.get("issued") != today or not cache.get("access_token")
+        if force_refresh or stale:
+            # Fyers disabled programmatic refresh (validate-refresh-token → code
+            # -16, SEBI), so a stale/rejected token cannot be renewed here — it
+            # needs a fresh interactive login. Fail loudly instead of silently
+            # running without real MCX data.
+            warnings.append(
+                "Fyers ACCESS TOKEN STALE — run fyers_login.py (double-click "
+                "fyers_login.bat) to re-authorize. Auto-refresh is disabled by "
+                "Fyers/SEBI, so today's real MCX candles are UNAVAILABLE until "
+                "you log in.")
+            return None
         return cache["access_token"]
 
     # ----------------------------------------------------------- instruments

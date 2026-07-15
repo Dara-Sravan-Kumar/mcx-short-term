@@ -324,8 +324,13 @@ def close_positions_for_exits(conn: sqlite3.Connection, closed_picks: list[dict]
 
 
 def mark_to_market(conn: sqlite3.Connection, snapshots: dict[str, Snapshot],
-                   run_date: str, run_slot: str) -> dict:
-    """Value the book at today's closes and log the equity curve point."""
+                   run_date: str, run_slot: str, *, write: bool = True) -> dict:
+    """Value the book at today's closes and log the equity curve point.
+
+    write=False is used on non-MCX (proxy) runs: pass snapshots={} so every
+    position marks at its own entry (zero unrealized) and the equity curve is
+    NOT written. Proxy prices are a different scale than MCX contracts, so they
+    must never mark the real paper book (see run_daily's mcx_live gate)."""
     book = db.get_paper_book(conn)
     positions = []
     total_margin = 0.0
@@ -336,6 +341,8 @@ def mark_to_market(conn: sqlite3.Connection, snapshots: dict[str, Snapshot],
         upnl = _unrealized(p, snapshots)
         total_margin += p["margin_blocked"]
         unrealized += upnl
+        if write:
+            db.update_position_mark(conn, p["id"], ltp, upnl, f"{run_date} {run_slot}")
         positions.append({
             "commodity": p["commodity"], "direction": p["direction"],
             "strategy": p["strategy"], "trade_symbol": p["trade_symbol"],
@@ -349,10 +356,11 @@ def mark_to_market(conn: sqlite3.Connection, snapshots: dict[str, Snapshot],
         })
     realized_cum = db.get_realized_pnl_cum(conn)
     equity = book["cash"] + total_margin + unrealized
-    db.upsert_paper_equity(conn, run_date, run_slot, round(book["cash"], 2),
-                           round(total_margin, 2), round(unrealized, 2),
-                           round(equity, 2), round(realized_cum, 2),
-                           len(positions))
+    if write:
+        db.upsert_paper_equity(conn, run_date, run_slot, round(book["cash"], 2),
+                               round(total_margin, 2), round(unrealized, 2),
+                               round(equity, 2), round(realized_cum, 2),
+                               len(positions))
     return {
         "starting_cash": book["starting_cash"], "cash": round(book["cash"], 2),
         "margin_blocked": round(total_margin, 2), "equity": round(equity, 2),
