@@ -71,3 +71,32 @@ def test_breed_offspring_are_distinct():
     kids = mx.breed([], 6, _rng(11))
     exprs = [k["entry_expr"] for k in kids]
     assert len(set(exprs)) == len(exprs)
+
+
+def test_bias_genes_drops_avoid_and_duplicates_seek():
+    seek = {"cmf"}
+    avoid = {"rsi"}
+    biased = mx._bias_genes("LONG", seek, avoid)
+    # no gene touching an avoided field survives...
+    assert all("rsi" not in mx._gene_fields(g) for g in biased)
+    # ...and cmf genes appear more than once (raised selection probability)
+    cmf_genes = [g for g in biased if "cmf" in mx._gene_fields(g)]
+    assert len(cmf_genes) > len(set(cmf_genes))
+    # empty bias returns the library unchanged
+    assert mx._bias_genes("LONG", set(), set()) is mx._GENES["LONG"]
+
+
+def test_breed_respects_avoid_fields():
+    # cold pool -> offspring come from the (biased) gene library; none may
+    # reference an avoided field.
+    kids = mx.breed([], 8, _rng(3), avoid_fields={"rsi", "macd_hist"})
+    for k in kids:
+        sx.validate_spec(k)
+        toks = mx._gene_fields(k["entry_expr"])
+        assert "rsi" not in toks and "macd_hist" not in toks
+
+
+def test_bias_never_empties_pool():
+    # avoiding every field can't strand breed() with no genes
+    allfields = set(sx.INDICATOR_FIELDS)
+    assert mx._bias_genes("SHORT", set(), allfields)  # falls back to full library

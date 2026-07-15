@@ -24,23 +24,33 @@ import shutil
 import subprocess
 
 import config
-from mcxbot import db
+from mcxbot import db, strategy_expr
+
+# The indicator fields a lesson may name in avoid_fields / seek_fields. This is
+# the exact vocabulary the genetic mixer's genes are built from, so field-level
+# guidance maps directly onto gene selection (no fuzzy text matching).
+_VOCAB = sorted(strategy_expr.INDICATOR_FIELDS)
 
 INSTRUCTIONS = """You are a trading coach reviewing an MCX (India) commodity-futures \
 SWING bot's recently CLOSED paper trades (daily bars, ~2-10 day holds, both LONG and \
 SHORT). Diagnose WHY trades failed and give forward guidance the bot can act on when \
-it (a) searches the web for new strategies and (b) proposes new parameter variants.
+it (a) searches the web for new strategies and (b) proposes/breeds new variants.
 
 Look for PATTERNS across trades, not one-offs: a channel/direction that keeps losing, \
 a market regime (high VIX, strong dollar, risk-off) where setups break, entries that \
-are consistently too early/late, stops too tight, exits (SETUP_BROKEN) firing on noise.
+are consistently too early/late, stops too tight (large MFE then stopped), targets too \
+far (large MFE never captured), exits (SETUP_BROKEN) firing on noise.
 
 Return ONLY a JSON object, no prose, no markdown fences, exactly this shape:
 {"summary": "<=3 sentence plain-language diagnosis of the day's trading",
  "failure_patterns": [{"pattern": "<one line>", "evidence": "<trades/stats that show it>"}],
  "avoid": ["<specific setup/condition/regime to steer AWAY from>", ...],
- "seek": ["<specific setup/condition to steer TOWARD>", ...]}
-Keep avoid/seek concrete and short (each an actionable phrase). 2-5 items each."""
+ "seek": ["<specific setup/condition to steer TOWARD>", ...],
+ "avoid_fields": ["<indicator field over-represented in losers>", ...],
+ "seek_fields": ["<indicator field the winners share>", ...]}
+Keep avoid/seek concrete and short (each an actionable phrase), 2-5 items each.
+avoid_fields/seek_fields MUST be chosen ONLY from this exact list (or be empty):
+""" + ", ".join(_VOCAB)
 
 
 def _extract_json_object(text: str) -> dict | None:
@@ -70,6 +80,13 @@ def _build_prompt(closed_picks: list, ledger_stats: dict, macro) -> str:
             ctx.append(f"RSI@entry {rsi:.0f}")
         if sent is not None:
             ctx.append(f"sent@entry {sent:+.2f}")
+        # MAE/MFE as % from entry: how far it went against / in favour before exit
+        sign = 1 if p["direction"] == "LONG" else -1
+        entry = p["entry_price"]
+        if p["mae_price"] is not None and entry:
+            ctx.append(f"MAE {sign * (p['mae_price'] - entry) / entry * 100:+.1f}%")
+        if p["mfe_price"] is not None and entry:
+            ctx.append(f"MFE {sign * (p['mfe_price'] - entry) / entry * 100:+.1f}%")
         ctx_str = (", " + ", ".join(ctx)) if ctx else ""
         # exit_reason carries the qualitative "what happened" text from exits.py
         lines.append(
@@ -136,6 +153,17 @@ def _sanitize(parsed: dict) -> dict:
             return [str(x)[:200] for x in v if str(x).strip()][:5]
         return []
 
+    def _field_list(v):
+        # keep only real vocabulary fields, deduped, capped
+        if not isinstance(v, list):
+            return []
+        seen = []
+        for x in v:
+            f = str(x).strip()
+            if f in strategy_expr.INDICATOR_FIELDS and f not in seen:
+                seen.append(f)
+        return seen[:8]
+
     patterns = parsed.get("failure_patterns")
     clean_patterns = []
     if isinstance(patterns, list):
@@ -149,6 +177,8 @@ def _sanitize(parsed: dict) -> dict:
         "failure_patterns": clean_patterns,
         "avoid": _str_list(parsed.get("avoid")),
         "seek": _str_list(parsed.get("seek")),
+        "avoid_fields": _field_list(parsed.get("avoid_fields")),
+        "seek_fields": _field_list(parsed.get("seek_fields")),
     }
 
 
@@ -192,12 +222,34 @@ def diagnose(conn, date: str, warnings: list, use_llm: bool = True) -> dict:
         "failure_patterns": json.dumps(lessons["failure_patterns"]),
         "avoid": json.dumps(lessons["avoid"]),
         "seek": json.dumps(lessons["seek"]),
+        "avoid_fields": json.dumps(lessons["avoid_fields"]),
+        "seek_fields": json.dumps(lessons["seek_fields"]),
         "model": config.POSTMORTEM_LLM_MODEL,
     })
     result.update({"trades_analyzed": len(closed), "losers": losers,
                    "summary": lessons["summary"], "avoid": lessons["avoid"],
-                   "seek": lessons["seek"]})
+                   "seek": lessons["seek"], "avoid_fields": lessons["avoid_fields"],
+                   "seek_fields": lessons["seek_fields"]})
     return result
+
+
+def field_bias(lessons_row) -> tuple[set, set]:
+    """(seek_fields, avoid_fields) from a stored lessons row, for the mixer.
+    Empty sets when there are no lessons or the columns are absent/blank."""
+    if lessons_row is None:
+        return set(), set()
+    keys = lessons_row.keys() if hasattr(lessons_row, "keys") else []
+
+    def _load(col):
+        if col not in keys:
+            return set()
+        try:
+            return {f for f in json.loads(lessons_row[col] or "[]")
+                    if f in strategy_expr.INDICATOR_FIELDS}
+        except (json.JSONDecodeError, TypeError):
+            return set()
+
+    return _load("seek_fields"), _load("avoid_fields")
 
 
 def format_for_prompt(lessons_row) -> str:

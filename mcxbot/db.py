@@ -323,6 +323,15 @@ def _migrate(conn: sqlite3.Connection) -> None:
     _add_column_if_missing(conn, "paper_positions", "last_ltp", "REAL")
     _add_column_if_missing(conn, "paper_positions", "last_unrealized", "REAL")
     _add_column_if_missing(conn, "paper_positions", "last_marked_at", "TEXT")
+    # Running max adverse / max favorable excursion per pick, updated each run so
+    # the post-mortem can see how far a trade went for/against before it closed
+    # (diagnoses stops-too-tight / targets-too-far / exits-too-late).
+    _add_column_if_missing(conn, "picks", "mae_price", "REAL")
+    _add_column_if_missing(conn, "picks", "mfe_price", "REAL")
+    # Structured indicator-field guidance from the post-mortem (subset of the
+    # strategy vocabulary), consumed directly by the genetic mixer.
+    _add_column_if_missing(conn, "trade_lessons", "avoid_fields", "TEXT")
+    _add_column_if_missing(conn, "trade_lessons", "seek_fields", "TEXT")
     conn.commit()
 
 
@@ -379,6 +388,15 @@ def insert_pick(conn: sqlite3.Connection, pick: dict) -> int | None:
         return cur.lastrowid
     except sqlite3.IntegrityError:
         return None
+
+
+def update_pick_excursion(conn: sqlite3.Connection, pick_id: int,
+                          mae_price: float, mfe_price: float) -> None:
+    """Persist a pick's running worst (mae) and best (mfe) price seen so far."""
+    conn.execute(
+        "UPDATE picks SET mae_price=?, mfe_price=? WHERE id=?",
+        (round(float(mae_price), 2), round(float(mfe_price), 2), pick_id))
+    conn.commit()
 
 
 def close_pick(conn: sqlite3.Connection, pick_id: int, status: str,
@@ -761,7 +779,8 @@ def count_discovery_runs_today(conn: sqlite3.Connection, date: str) -> int:
 
 
 _LESSON_COLS = ("date", "trades_analyzed", "losers", "summary",
-                "failure_patterns", "avoid", "seek", "model")
+                "failure_patterns", "avoid", "seek", "avoid_fields",
+                "seek_fields", "model")
 
 
 def insert_trade_lessons(conn: sqlite3.Connection, row: dict) -> int:

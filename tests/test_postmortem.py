@@ -139,3 +139,39 @@ def test_sanitize_clamps_and_coerces():
     assert clean["failure_patterns"] == []
     assert len(clean["avoid"]) == 5 and "" not in clean["avoid"]
     assert clean["seek"] == []
+    assert clean["avoid_fields"] == [] and clean["seek_fields"] == []
+
+
+def test_sanitize_keeps_only_real_indicator_fields():
+    clean = postmortem._sanitize({
+        "avoid_fields": ["rsi", "not_a_field", "cmf", "rsi"],   # dupe + junk
+        "seek_fields": ["sma20", 123, "high_252d"]})
+    assert clean["avoid_fields"] == ["rsi", "cmf"]              # junk + dupe dropped
+    assert clean["seek_fields"] == ["sma20", "high_252d"]
+
+
+def test_field_bias_reads_stored_fields():
+    conn = _conn()
+    db.insert_trade_lessons(conn, {
+        "date": "2026-07-05", "trades_analyzed": 5, "losers": 3,
+        "summary": "s", "failure_patterns": "[]", "avoid": "[]", "seek": "[]",
+        "avoid_fields": json.dumps(["rsi", "bogus"]),
+        "seek_fields": json.dumps(["cmf"]), "model": "sonnet"})
+    seek, avoid = postmortem.field_bias(db.get_latest_trade_lessons(conn))
+    assert seek == {"cmf"} and avoid == {"rsi"}   # bogus field filtered out
+
+
+def test_field_bias_none_is_empty():
+    assert postmortem.field_bias(None) == (set(), set())
+
+
+def test_diagnose_persists_structured_fields(monkeypatch):
+    conn = _conn()
+    for i in range(4):
+        _closed_pick(conn, exit_date=f"2026-07-0{i + 2}")
+    reply = dict(_LESSONS, avoid_fields=["rsi"], seek_fields=["cmf", "sma20"])
+    monkeypatch.setattr(postmortem, "_call_claude", lambda p, w: reply)
+    res = postmortem.diagnose(conn, "2026-07-05", [], use_llm=True)
+    assert res["avoid_fields"] == ["rsi"] and res["seek_fields"] == ["cmf", "sma20"]
+    seek, avoid = postmortem.field_bias(db.get_latest_trade_lessons(conn))
+    assert seek == {"cmf", "sma20"} and avoid == {"rsi"}

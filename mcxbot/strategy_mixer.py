@@ -14,8 +14,34 @@ from __future__ import annotations
 
 import ast
 import random
+import re
 
 from mcxbot import strategy_expr
+
+_FIELD_RE = re.compile(r"[a-z_][a-z0-9_]*")
+
+
+def _gene_fields(gene: str) -> set[str]:
+    """Indicator field names referenced by a gene expression."""
+    return {t for t in _FIELD_RE.findall(gene) if t in strategy_expr.INDICATOR_FIELDS}
+
+
+def _bias_genes(direction: str, seek_fields: set, avoid_fields: set) -> list[str]:
+    """Post-mortem-biased gene library for a direction: drop genes touching a
+    field the book is LOSING on (avoid_fields), and duplicate genes touching a
+    field the winners share (seek_fields) so they're picked more often. Never
+    returns empty — if bias would erase the pool, fall back to the full library."""
+    if not seek_fields and not avoid_fields:
+        return _GENES[direction]
+    biased: list[str] = []
+    for g in _GENES[direction]:
+        fields = _gene_fields(g)
+        if fields & avoid_fields:
+            continue
+        biased.append(g)
+        if fields & seek_fields:
+            biased.append(g)   # second copy raises its selection probability
+    return biased or list(_GENES[direction])
 
 # Condition genes over the existing indicator vocabulary, per direction. These
 # are the same ideas the hardcoded channels encode, expressed as data.
@@ -96,11 +122,13 @@ def crossover(a_expr: str, b_expr: str, rng: random.Random) -> str:
     return _join(uniq[:k])
 
 
-def mutate(expr: str, direction: str, rng: random.Random) -> str:
+def mutate(expr: str, direction: str, rng: random.Random,
+           genes: list[str] | None = None) -> str:
     conjuncts = _conjuncts(expr)
+    genes = genes if genes is not None else _GENES[direction]
     op = rng.choice(["nudge", "add", "drop"])
     if op == "add":
-        gene = rng.choice(_GENES[direction])
+        gene = rng.choice(genes)
         if gene not in conjuncts and len(conjuncts) < MAX_CONJUNCTS:
             conjuncts.append(gene)
     elif op == "drop" and len(conjuncts) > 1:
@@ -111,8 +139,9 @@ def mutate(expr: str, direction: str, rng: random.Random) -> str:
     return _join(conjuncts)
 
 
-def _random_from_genes(direction: str, rng: random.Random) -> str:
-    genes = list(_GENES[direction])
+def _random_from_genes(direction: str, rng: random.Random,
+                       genes: list[str] | None = None) -> str:
+    genes = list(genes if genes is not None else _GENES[direction])
     rng.shuffle(genes)
     return _join(genes[: rng.randint(2, 3)])
 
@@ -137,14 +166,23 @@ def _spec(expr: str, direction: str, origin: str, parents: list[str],
 
 
 def breed(pool: list[dict], n: int, rng: random.Random | None = None,
-          default_rr: float = 1.5) -> list[dict]:
+          default_rr: float = 1.5, seek_fields: set | None = None,
+          avoid_fields: set | None = None) -> list[dict]:
     """Produce up to n distinct offspring specs.
 
     pool: list of parent dicts {entry_expr, direction, variant_key?, min_reward_risk?}
     ranked best-first (caller sorts by fitness). Falls back to gene-library
     generation when the pool is too small, so it works from day one.
+
+    seek_fields / avoid_fields (from the post-mortem) bias the gene library used
+    for mutation + cold generation toward what the book has been winning on and
+    away from what it has been losing on. Crossover of parent conditions is left
+    untouched — proven parents already encode their own fields.
     """
     rng = rng or random.Random()
+    seek_fields, avoid_fields = seek_fields or set(), avoid_fields or set()
+    genes_by_dir = {d: _bias_genes(d, seek_fields, avoid_fields)
+                    for d in strategy_expr.DIRECTIONS}
     out: list[dict] = []
     seen: set[str] = set()
     attempts = 0
@@ -159,19 +197,19 @@ def breed(pool: list[dict], n: int, rng: random.Random | None = None,
             b = candidates[rng.randrange(len(candidates))]
             expr = crossover(a["entry_expr"], b["entry_expr"], rng)
             if rng.random() < 0.5:
-                expr = mutate(expr, a["direction"], rng)
+                expr = mutate(expr, a["direction"], rng, genes_by_dir[a["direction"]])
             direction, parents = a["direction"], [
                 p.get("variant_key", "?") for p in (a, b)]
             min_rr = (a.get("min_reward_risk", default_rr)
                       + b.get("min_reward_risk", default_rr)) / 2
         elif same_dir and roll < 0.85:
             a = same_dir[rng.randrange(len(same_dir))]
-            expr = mutate(a["entry_expr"], a["direction"], rng)
+            expr = mutate(a["entry_expr"], a["direction"], rng, genes_by_dir[a["direction"]])
             direction, parents = a["direction"], [a.get("variant_key", "?")]
             min_rr = a.get("min_reward_risk", default_rr)
         else:
             direction = rng.choice(strategy_expr.DIRECTIONS)
-            expr = _random_from_genes(direction, rng)
+            expr = _random_from_genes(direction, rng, genes_by_dir[direction])
             parents, min_rr = [], default_rr
 
         spec = _spec(expr, direction, "crossover" if parents[:1] else "genesis",

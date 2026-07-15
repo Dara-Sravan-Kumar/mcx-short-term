@@ -97,6 +97,97 @@ def send_login_reminder(warnings: list[str], throttle_minutes: int = 60) -> str:
     return "sent"
 
 
+# Failure signatures grouped by category, matched (case-insensitive substring)
+# against a run's accumulated warnings. These mirror the exact strings the
+# news/sentiment/discovery/post-mortem/strategy modules append on degradation,
+# so a run that silently fell back to neutral/no-data is surfaced on Discord.
+_FAILURE_SIGNATURES = {
+    "News fetch": ["news fetch failed"],
+    "LLM": [
+        "claude cli",                      # sentiment + strategy-proposal CLI errors
+        "neutral sentiment used",
+        "sentiment missing from llm",
+        "discovery:",                      # discovery CLI / WebSearch failures
+        "post-mortem:",                    # post-mortem CLI failures
+        "strategy proposal llm call failed",
+    ],
+}
+
+_FAILURE_ALERT_STATE = config.DATA_DIR / ".failure_alert_sent"
+
+
+def detect_failures(warnings: list[str]) -> dict[str, list[str]]:
+    """Bucket a run's warnings into failure categories (News fetch / LLM).
+    A warning matches at most one category (first hit wins)."""
+    found: dict[str, list[str]] = {}
+    for w in warnings:
+        wl = w.lower()
+        for category, sigs in _FAILURE_SIGNATURES.items():
+            if any(s in wl for s in sigs):
+                found.setdefault(category, []).append(w)
+                break
+    return found
+
+
+def send_failure_alerts(run_date: str, run_slot: str, warnings: list[str],
+                        throttle_minutes: int = 55) -> str:
+    """Post a consolidated RED health alert when a run's warnings show a news or
+    LLM failure. Called on scheduled (anchor) runs — the half-hourly scans skip
+    news/LLM so they can't trip these. Login failures are handled separately by
+    the hourly send_login_reminder. Lightly throttled to dedupe rapid re-runs.
+    Returns a status string. Scans `warnings` BEFORE any of its own posts append
+    to the list, so a Discord outage never recurses into a failure."""
+    failures = detect_failures(warnings)
+    if not failures:
+        return "no failures"
+
+    from datetime import datetime, timedelta
+    now = datetime.now()
+    try:
+        if _FAILURE_ALERT_STATE.exists():
+            last = datetime.fromisoformat(
+                _FAILURE_ALERT_STATE.read_text(encoding="utf-8").strip())
+            if now - last < timedelta(minutes=throttle_minutes):
+                return f"throttled (last {last:%H:%M})"
+    except (ValueError, OSError):
+        pass
+
+    cfg = config.discord_settings()
+    token = cfg["token"]
+    channel = cfg["alerts_channel"] or cfg["strategy_channel"] or cfg["picks_channel"]
+    if not token or not channel:
+        return "unconfigured"
+
+    fields = []
+    for category, items in failures.items():
+        # de-duplicate identical warnings, cap the list so the embed stays small
+        uniq = list(dict.fromkeys(items))
+        shown = uniq[:6]
+        extra = f"\n_(+{len(uniq) - len(shown)} more)_" if len(uniq) > len(shown) else ""
+        fields.append({
+            "name": f":x: {category} — {len(uniq)} issue(s)",
+            "value": _clip("\n".join(f"• {w}" for w in shown) + extra, 1000),
+            "inline": False,
+        })
+
+    payload = {"embeds": [{
+        "title": f":stethoscope: MCXBot health alert — {run_date} {run_slot}",
+        "description": ("A scheduled run degraded. News/LLM steps below fell back "
+                        "instead of using live data — picks/sentiment this run may "
+                        "be weaker. Investigate the daily logs."),
+        "color": RED,
+        "fields": fields,
+    }]}
+    if not _post(token, channel, payload, warnings):
+        return "failed"
+    try:
+        _FAILURE_ALERT_STATE.write_text(now.isoformat(timespec="seconds"),
+                                        encoding="utf-8")
+    except OSError:
+        pass
+    return "sent"
+
+
 def _chunk_embeds(embeds: list[dict]) -> list[list[dict]]:
     """Respect Discord limits: <=10 embeds and <=6000 chars per message."""
     chunks, current, size = [], [], 0

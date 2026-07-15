@@ -495,4 +495,7 @@ def discord_settings() -> dict:
         "paper_channel": os.getenv("DISCORD_MCX_PAPER_CHANNEL_ID", "").strip(),
         "strategy_channel": os.getenv("DISCORD_MCX_STRATEGY_CHANNEL_ID", "").strip(),
         "macro_channel": os.getenv("DISCORD_MCX_MACRO_CHANNEL_ID", "").strip(),
+        # Health/failure alerts (news fetch, LLM, login). Falls back to the
+        # strategy channel, then picks, when unset.
+        "alerts_channel": os.getenv("DISCORD_MCX_ALERTS_CHANNEL_ID", "").strip(),
     }

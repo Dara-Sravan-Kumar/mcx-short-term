@@ -59,6 +59,28 @@ def test_long_stop_hit_on_low(conn):
     assert closed[0]["pnl_pct"] < 0
 
 
+def test_excursion_tracked_across_runs_long(conn):
+    # LONG entered at 100: MAE follows the lowest low, MFE the highest high,
+    # accumulating across runs until the trade closes.
+    pid = _insert_pick(conn, "LONG", entry=100.0, target=130.0, stop=90.0)
+    _run(conn, _snap(low=98.0, high=104.0))     # favorable to +4, adverse to -2
+    _run(conn, _snap(low=95.0, high=102.0))     # deeper adverse to -5
+    row = dict(conn.execute("SELECT mae_price, mfe_price FROM picks WHERE id=?",
+                            (pid,)).fetchone())
+    assert row["mae_price"] == 95.0 and row["mfe_price"] == 104.0
+
+
+def test_excursion_tracked_short(conn):
+    # SHORT entered at 100: adverse = highest high, favorable = lowest low.
+    # closes_above_sma20=0 keeps the short from tripping the setup-broken exit.
+    pid = _insert_pick(conn, "SHORT", entry=100.0, target=70.0, stop=110.0)
+    _run(conn, _snap(low=97.0, high=103.0, closes_above_sma20=0))
+    _run(conn, _snap(low=99.0, high=106.0, closes_above_sma20=0))
+    row = dict(conn.execute("SELECT mae_price, mfe_price FROM picks WHERE id=?",
+                            (pid,)).fetchone())
+    assert row["mae_price"] == 106.0 and row["mfe_price"] == 97.0
+
+
 def test_short_stop_hit_on_high(conn):
     _insert_pick(conn, "SHORT", entry=100.0, target=95.0, stop=103.0)
     closed = _run(conn, _snap(high=103.5))

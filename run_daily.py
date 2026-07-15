@@ -142,8 +142,11 @@ def main() -> int:
 
     # ----------------------------------------------------------- strategy fleet
     # Yesterday's post-mortem lessons steer today's LLM proposals + web discovery
-    # (empty string when the post-mortem hasn't run — prompts stay unchanged).
-    lessons_text = postmortem.format_for_prompt(db.get_latest_trade_lessons(conn))
+    # (empty string when the post-mortem hasn't run — prompts stay unchanged);
+    # the structured field bias steers the genetic mixer's gene library.
+    lessons_row = db.get_latest_trade_lessons(conn)
+    lessons_text = postmortem.format_for_prompt(lessons_row)
+    seek_fields, avoid_fields = postmortem.field_bias(lessons_row)
     print("Evaluating strategy fleet...")
     strategy_ledger = strategy_engine.evaluate_and_evolve(
         conn, run_date, run_slot, sentiments, warnings, use_llm=use_llm,
@@ -168,7 +171,8 @@ def main() -> int:
         print("Running strategy discovery + genetic mixer (once/day)...")
         disc = discovery_pipeline.run_pipeline(
             conn, histories, run_date, warnings, use_llm=use_llm,
-            lessons_text=lessons_text)
+            lessons_text=lessons_text, seek_fields=seek_fields,
+            avoid_fields=avoid_fields)
         if disc.get("skipped"):
             print(f"  discovery: skipped ({disc['skipped']})")
         else:
@@ -277,6 +281,13 @@ def main() -> int:
     # so the 30-min scans don't spam the channel.
     if not mcx_live and not args.no_discord:
         print(f"Fyers login reminder: {discord_alerts.send_login_reminder(warnings)}")
+
+    # Health alert for news/LLM failures on scheduled (anchor) runs — the
+    # half-hourly --skip-news scans do no news/LLM work so they can't trip it.
+    if not args.skip_news and not args.no_discord:
+        fail_status = discord_alerts.send_failure_alerts(run_date, run_slot, warnings)
+        if fail_status != "no failures" and not fail_status.startswith("throttled"):
+            print(f"Health alert: {fail_status}")
 
     # -------------------------------------------------------------- dashboard
     dashboard.render(

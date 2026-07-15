@@ -91,10 +91,13 @@ def _gate_and_register(conn, candidates, histories, snaps_cache, limit, date,
 
 
 def run_pipeline(conn, histories: dict, date: str, warnings: list,
-                 use_llm: bool = True, lessons_text: str = "") -> dict:
+                 use_llm: bool = True, lessons_text: str = "",
+                 seek_fields: set | None = None,
+                 avoid_fields: set | None = None) -> dict:
     """Once/day: discover + breed + gate + register. Returns a summary dict.
 
-    lessons_text (from the post-mortem) steers the web discoverer's search."""
+    lessons_text steers the web discoverer's search; seek_fields/avoid_fields
+    (also from the post-mortem) bias the genetic mixer's gene library."""
     result = {"registered": [], "flagged": [], "rejected": 0,
               "web_candidates": 0, "offspring": 0, "skipped": None}
     if not config.DISCOVERY_ENABLED:
@@ -133,7 +136,9 @@ def run_pipeline(conn, histories: dict, date: str, warnings: list,
     mix_reg: list[str] = []
     if room > 0:
         pool = _pool_by_fitness(conn, _active_expr_specs(conn))
-        offspring = strategy_mixer.breed(pool, config.MIXER_MAX_NEW_PER_DAY * 5)
+        offspring = strategy_mixer.breed(
+            pool, config.MIXER_MAX_NEW_PER_DAY * 5,
+            seek_fields=seek_fields, avoid_fields=avoid_fields)
         result["offspring"] = len(offspring)
         mix_reg = _gate_and_register(
             conn, offspring, histories, snaps_cache,

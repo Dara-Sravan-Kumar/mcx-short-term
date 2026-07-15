@@ -67,6 +67,20 @@ def evaluate_active_picks(conn: sqlite3.Connection, snapshots: dict[str, Snapsho
             continue  # suggested today; evaluate from tomorrow
 
         is_long = direction == "LONG"
+
+        # Track running excursion every run (direction-aware) so a closed trade
+        # carries how far it went for/against before exit. Adverse = worst price
+        # against the position (LONG: lowest low; SHORT: highest high); favorable
+        # is the opposite extreme. Seeded from entry so a trade that only ever
+        # moved one way still records a sane pair.
+        mae = pick["mae_price"] if pick["mae_price"] is not None else pick["entry_price"]
+        mfe = pick["mfe_price"] if pick["mfe_price"] is not None else pick["entry_price"]
+        if is_long:
+            mae, mfe = min(mae, snap.low), max(mfe, snap.high)
+        else:
+            mae, mfe = max(mae, snap.high), min(mfe, snap.low)
+        db.update_pick_excursion(conn, pick["id"], mae, mfe)
+
         status = exit_price = reason = None
 
         stop_hit = snap.low <= pick["stop_price"] if is_long \
