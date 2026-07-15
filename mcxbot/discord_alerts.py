@@ -55,6 +55,48 @@ def _post(token: str, channel_id: str, payload: dict, warnings: list[str]) -> bo
         return False
 
 
+_LOGIN_REMINDER_STATE = config.DATA_DIR / ".login_reminder_sent"
+
+
+def send_login_reminder(warnings: list[str], throttle_minutes: int = 60) -> str:
+    """Hourly-throttled "Fyers login missing" nudge to the paper channel, sent
+    when a run finds the paper book FROZEN (stale / no Fyers token). Throttled to
+    one post per `throttle_minutes` so the 30-min scans don't spam. Returns a
+    short status string (sent / throttled / unconfigured / failed)."""
+    from datetime import datetime, timedelta
+    now = datetime.now()
+    try:
+        if _LOGIN_REMINDER_STATE.exists():
+            last = datetime.fromisoformat(
+                _LOGIN_REMINDER_STATE.read_text(encoding="utf-8").strip())
+            if now - last < timedelta(minutes=throttle_minutes):
+                return f"throttled (last {last:%H:%M})"
+    except (ValueError, OSError):
+        pass
+    creds = config.discord_settings()
+    token = creds["token"]
+    channel = creds["paper_channel"] or creds["picks_channel"]
+    if not token or not channel:
+        return "unconfigured"
+    payload = {"embeds": [{
+        "title": ":warning: Fyers login missing — paper book FROZEN",
+        "description": (
+            "Today's Fyers token is stale, so this run booked **no** trades and "
+            "marked nothing.\n\n**Action:** run the daily Fyers login (double-click "
+            "**MCXBot Fyers Login**). One login covers all 3 bots. Deadline: "
+            "**before 08:45** (earliest fleet run)."),
+        "color": ORANGE,
+    }]}
+    if not _post(token, channel, payload, warnings):
+        return "failed"
+    try:
+        _LOGIN_REMINDER_STATE.write_text(now.isoformat(timespec="seconds"),
+                                         encoding="utf-8")
+    except OSError:
+        pass
+    return "sent"
+
+
 def _chunk_embeds(embeds: list[dict]) -> list[list[dict]]:
     """Respect Discord limits: <=10 embeds and <=6000 chars per message."""
     chunks, current, size = [], [], 0

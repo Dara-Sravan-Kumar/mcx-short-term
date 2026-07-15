@@ -268,6 +268,11 @@ def main() -> int:
             paper_book=paper_book, strategy_ledger=strategy_ledger,
             commodity_events=slot_events, include_macro=is_anchor)
 
+    # If the book froze (no fresh Fyers login), nudge Discord — throttled hourly
+    # so the 30-min scans don't spam the channel.
+    if not mcx_live and not args.no_discord:
+        print(f"Fyers login reminder: {discord_alerts.send_login_reminder(warnings)}")
+
     # -------------------------------------------------------------- dashboard
     dashboard.render(
         run_date=run_date, run_slot=run_slot, data_date=data_date,
