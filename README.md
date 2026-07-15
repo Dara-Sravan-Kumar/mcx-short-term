@@ -128,6 +128,22 @@ regenerate manually with `.venv\Scripts\python.exe -m mcxbot.web_dashboard`).
 .venv\Scripts\python.exe -m pytest tests -q
 ```
 
+## Fyers login reminder — SHARED with stockbot (cross-repo contract)
+
+When a run finds no fresh Fyers token, it posts an hourly-throttled Discord nudge
+to log in (`discord_alerts.send_login_reminder`). **mcxbot and stockbot
+(stocks-short-term) share one Fyers token** (`FYERS_TOKEN_PATH`, default
+`C:/Users/srava/.fyers/fyers_token.json`), so they deliberately **share one
+throttle file** next to that token: `<FYERS_TOKEN_PATH dir>/.fyers_login_reminder_sent`.
+Whichever bot notices first pings; the other stays quiet for the hour — one stale
+token yields **one** nudge, not two.
+
+⚠️ **Do not change the throttle path/filename in only one repo.** Both mcxbot's
+`mcxbot/discord_alerts._login_reminder_state()` and stockbot's equivalent must
+resolve to the *same* file, or the shared throttle silently splits back into two.
+`stocks-intraday` is **not** part of this — separate token/login
+(`python -m bot.fyers_auth`) and its own throttle.
+
 ## Storage
 
 SQLite at `data/mcxbot.db`: `picks` (direction-aware suggestions + exits),
