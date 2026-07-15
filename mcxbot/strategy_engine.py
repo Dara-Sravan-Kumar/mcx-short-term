@@ -241,8 +241,11 @@ def _call_claude_cli(prompt: str, warnings: list[str], attempts: int = 2) -> dic
 
 
 def _build_proposal_prompt(channel: str, ledger_stats: dict, market_context: dict,
-                           bounds: dict, mode: str) -> str:
-    lines = [PROPOSAL_INSTRUCTIONS, "", f"Channel: {channel}", "", "Ledger so far:"]
+                           bounds: dict, mode: str, lessons_text: str = "") -> str:
+    lines = [PROPOSAL_INSTRUCTIONS, "", f"Channel: {channel}"]
+    if lessons_text:
+        lines += ["", lessons_text]
+    lines += ["", "Ledger so far:"]
     channel_stats = {k: v for k, v in ledger_stats.items() if k.startswith(channel)}
     if channel_stats:
         for key, stats in channel_stats.items():
@@ -319,7 +322,7 @@ def propose_new_variant(conn: sqlite3.Connection, channel: str, ledger_stats: di
                         market_context: dict, warnings: list[str],
                         mode: str = "parameter",
                         parent_variant_key: str | None = None,
-                        use_llm: bool = True) -> dict:
+                        use_llm: bool = True, lessons_text: str = "") -> dict:
     """Returns a strategy dict ready for db.insert_strategy (not yet inserted).
 
     Never blocks the run: if use_llm is False, the CLI is unavailable, or the
@@ -336,7 +339,8 @@ def propose_new_variant(conn: sqlite3.Connection, channel: str, ledger_stats: di
 
     parsed = None
     if use_llm:
-        prompt = _build_proposal_prompt(channel, ledger_stats, market_context, bounds, mode)
+        prompt = _build_proposal_prompt(channel, ledger_stats, market_context,
+                                        bounds, mode, lessons_text)
         parsed = _call_claude_cli(prompt, warnings)
     proposal = _sanitize_proposal(channel, parsed, bounds, mode) if parsed is not None else None
 
@@ -418,7 +422,7 @@ def _capital_weights(active_strategies: list, ledger_stats: dict) -> dict[str, f
 
 def evaluate_and_evolve(conn: sqlite3.Connection, date: str, run_slot: str,
                         sentiments: dict[str, dict], warnings: list[str],
-                        use_llm: bool = True) -> dict:
+                        use_llm: bool = True, lessons_text: str = "") -> dict:
     """Per-run orchestration: retire underperforming/stalled variants, backfill
     immediately, add a weekly wildcard slot, flag graduate candidates, compute
     capital weights, and record the macro context.
@@ -468,7 +472,8 @@ def evaluate_and_evolve(conn: sqlite3.Connection, date: str, run_slot: str,
                 if channel != "EXPR":
                     replacement = propose_new_variant(
                         conn, channel, ledger_stats, market_context, warnings,
-                        mode="parameter", parent_variant_key=key, use_llm=use_llm)
+                        mode="parameter", parent_variant_key=key, use_llm=use_llm,
+                        lessons_text=lessons_text)
                     db.insert_strategy(conn, replacement)
                     events.append({
                         "type": "created", "variant_key": replacement["variant_key"],
@@ -490,7 +495,8 @@ def evaluate_and_evolve(conn: sqlite3.Connection, date: str, run_slot: str,
         if last_wildcard is None or _days_since(last_wildcard, date) >= config.STRATEGY_WILDCARD_INTERVAL_DAYS:
             wildcard = propose_new_variant(
                 conn, channel, ledger_stats, market_context, warnings,
-                mode="wildcard", parent_variant_key=None, use_llm=use_llm)
+                mode="wildcard", parent_variant_key=None, use_llm=use_llm,
+                lessons_text=lessons_text)
             db.insert_strategy(conn, wildcard)
             events.append({
                 "type": "wildcard_created", "variant_key": wildcard["variant_key"],

@@ -203,6 +203,22 @@ CREATE TABLE IF NOT EXISTS discovery_log (
   created_at TEXT DEFAULT (datetime('now'))
 );
 
+-- Reflective post-mortem output (one row per day). The LLM's diagnosis of the
+-- day's closed trades: a plain-language summary plus JSON arrays of failure
+-- patterns and forward guidance (avoid / seek) that steer discovery + proposals.
+CREATE TABLE IF NOT EXISTS trade_lessons (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  date TEXT NOT NULL UNIQUE,
+  trades_analyzed INTEGER,
+  losers INTEGER,
+  summary TEXT,                       -- one-paragraph diagnosis
+  failure_patterns TEXT,              -- JSON [{pattern, evidence}, ...]
+  avoid TEXT,                         -- JSON [str, ...] setups/conditions to steer away from
+  seek TEXT,                          -- JSON [str, ...] setups/conditions to steer toward
+  model TEXT,
+  created_at TEXT DEFAULT (datetime('now'))
+);
+
 CREATE TABLE IF NOT EXISTS strategy_daily_context (
   id INTEGER PRIMARY KEY AUTOINCREMENT,
   date TEXT NOT NULL,
@@ -742,6 +758,34 @@ def count_discovery_runs_today(conn: sqlite3.Connection, date: str) -> int:
     """How many discovery outcomes were logged today (throttle/once-a-day gate)."""
     return conn.execute(
         "SELECT COUNT(*) FROM discovery_log WHERE date=?", (date,)).fetchone()[0]
+
+
+_LESSON_COLS = ("date", "trades_analyzed", "losers", "summary",
+                "failure_patterns", "avoid", "seek", "model")
+
+
+def insert_trade_lessons(conn: sqlite3.Connection, row: dict) -> int:
+    """Upsert the day's post-mortem lessons (one row per date; a re-run replaces)."""
+    cur = conn.execute(
+        f"INSERT INTO trade_lessons ({','.join(_LESSON_COLS)}) "
+        f"VALUES ({','.join('?' * len(_LESSON_COLS))}) "
+        f"ON CONFLICT(date) DO UPDATE SET "
+        + ", ".join(f"{c}=excluded.{c}" for c in _LESSON_COLS if c != "date"),
+        [row.get(c) for c in _LESSON_COLS],
+    )
+    conn.commit()
+    return cur.lastrowid
+
+
+def get_latest_trade_lessons(conn: sqlite3.Connection) -> sqlite3.Row | None:
+    """Most recent post-mortem lessons, for injection into discovery/proposals."""
+    return conn.execute(
+        "SELECT * FROM trade_lessons ORDER BY date DESC, id DESC LIMIT 1").fetchone()
+
+
+def count_trade_lessons_today(conn: sqlite3.Connection, date: str) -> int:
+    return conn.execute(
+        "SELECT COUNT(*) FROM trade_lessons WHERE date=?", (date,)).fetchone()[0]
 
 
 def retire_strategy(conn: sqlite3.Connection, variant_key: str, reason: str, date: str) -> None:

@@ -34,11 +34,16 @@ def _vocabulary() -> str:
     return ", ".join(strategy_expr.INDICATOR_FIELDS)
 
 
-def _build_prompt(lane_descriptor: str) -> str:
+def _build_prompt(lane_descriptor: str, lessons_text: str = "") -> str:
     lo, hi = config.DISCOVERY_HORIZON_MIN_DAYS, config.DISCOVERY_HORIZON_MAX_DAYS
+    steer = ""
+    if lessons_text:
+        steer = (f"\n{lessons_text}\nUse these lessons to prioritise setups that "
+                 "address what has been failing and reinforce what has worked — "
+                 "but still only return strategies that pass the filters below.\n")
     return f"""You are a quant researcher for an MCX commodity-futures SWING trading bot
 (DAILY bars only; positions held ~{lo}-{hi} trading days; exits are technical).
-
+{steer}
 Search the web for {lane_descriptor} SWING trading strategies for commodities /
 MCX futures (gold, silver, crude oil, natural gas, copper, aluminium, zinc,
 lead, nickel).
@@ -95,8 +100,13 @@ def _call_claude(prompt: str, warnings: list, use_tools: bool = True):
         warnings.append(f"discovery: CLI failed ({exc})")
         return None
     if proc.returncode != 0:
-        # a bad --allowedTools flag or web-search-off: retry once without tools
+        # a bad --allowedTools flag or web-search-off: retry once without tools.
+        # Surface it — a silent fall-through means "discovery" is really the
+        # model's stale memory, not a live web search (observability the fleet
+        # otherwise lacks).
         if use_tools:
+            warnings.append("discovery: WebSearch call failed - retrying WITHOUT web "
+                            "(candidates come from model knowledge, may be stale)")
             return _call_claude(prompt, warnings, use_tools=False)
         warnings.append(f"discovery: CLI exited {proc.returncode}")
         return None
@@ -138,12 +148,14 @@ def _classify(item: dict, lane: str, candidates: list, flagged: list) -> None:
     })
 
 
-def discover(warnings: list | None = None,
+def discover(warnings: list | None = None, lessons_text: str = "",
              _caller=None) -> tuple[list[dict], list[dict]]:
     """Run both lanes. Returns (candidate_specs, flagged_reports).
 
-    Pure of DB and the backtest gate — the caller gates candidates and registers
-    up to the daily throttle. _caller injects the LLM function for testing."""
+    lessons_text (from the post-mortem) is prepended to each lane's prompt to
+    steer the search toward what this book has learned. Pure of DB and the
+    backtest gate — the caller gates candidates and registers up to the daily
+    throttle. _caller injects the LLM function for testing."""
     warnings = warnings if warnings is not None else []
     if not config.DISCOVERY_ENABLED:
         return [], []
@@ -151,7 +163,7 @@ def discover(warnings: list | None = None,
     candidates: list[dict] = []
     flagged: list[dict] = []
     for lane, descriptor in QUERY_LANES.items():
-        raw = call(_build_prompt(descriptor), warnings) or []
+        raw = call(_build_prompt(descriptor, lessons_text), warnings) or []
         for item in raw:
             _classify(item, lane, candidates, flagged)
     return candidates, flagged

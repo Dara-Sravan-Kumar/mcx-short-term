@@ -30,7 +30,7 @@ from dotenv import load_dotenv
 import config
 from mcxbot import (broker, dashboard, data_providers, db, discord_alerts,  # noqa: F401
                     discovery_pipeline, exits, market_calendar, news, paper,
-                    sentiment, signals, strategy_engine, web_dashboard)
+                    postmortem, sentiment, signals, strategy_engine, web_dashboard)
 from mcxbot.indicators import compute_snapshot
 
 
@@ -141,9 +141,13 @@ def main() -> int:
                    if mcx_live else [])
 
     # ----------------------------------------------------------- strategy fleet
+    # Yesterday's post-mortem lessons steer today's LLM proposals + web discovery
+    # (empty string when the post-mortem hasn't run — prompts stay unchanged).
+    lessons_text = postmortem.format_for_prompt(db.get_latest_trade_lessons(conn))
     print("Evaluating strategy fleet...")
     strategy_ledger = strategy_engine.evaluate_and_evolve(
-        conn, run_date, run_slot, sentiments, warnings, use_llm=use_llm)
+        conn, run_date, run_slot, sentiments, warnings, use_llm=use_llm,
+        lessons_text=lessons_text)
     for event in strategy_ledger["events"]:
         if event["type"] == "retired":
             print(f"  Retired {event['variant_key']}: {event['reason']}")
@@ -163,7 +167,8 @@ def main() -> int:
             and run_slot == config.DISCOVERY_RUN_SLOT):
         print("Running strategy discovery + genetic mixer (once/day)...")
         disc = discovery_pipeline.run_pipeline(
-            conn, histories, run_date, warnings, use_llm=use_llm)
+            conn, histories, run_date, warnings, use_llm=use_llm,
+            lessons_text=lessons_text)
         if disc.get("skipped"):
             print(f"  discovery: skipped ({disc['skipped']})")
         else:
@@ -294,6 +299,21 @@ def main() -> int:
         print(f"Web dashboard updated: {html_path.resolve().as_uri()}")
     except Exception as exc:
         print(f"Web dashboard render failed ({exc}) - run unaffected")
+
+    # --------------------------------------------------- reflective post-mortem
+    # Once/day on the evening anchor, after the day's trades have settled:
+    # diagnose recent closed trades and store lessons that steer tomorrow's
+    # 09:00 discovery + LLM proposals. Runs last so it never delays alerts.
+    if (config.POSTMORTEM_ENABLED and not args.skip_news
+            and run_slot == config.POSTMORTEM_RUN_SLOT):
+        print("Running trade post-mortem (once/day)...")
+        pm = postmortem.diagnose(conn, run_date, warnings, use_llm=use_llm)
+        if pm.get("skipped"):
+            print(f"  post-mortem: skipped ({pm['skipped']})")
+        else:
+            print(f"  post-mortem: {pm['trades_analyzed']} trades "
+                  f"({pm['losers']} losers) -> {len(pm['avoid'])} avoid / "
+                  f"{len(pm['seek'])} seek lessons")
 
     conn.close()
     return 0

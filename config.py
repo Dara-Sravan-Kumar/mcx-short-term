@@ -355,6 +355,20 @@ GATE_VALIDATION_FRACTION = 0.35      # tail fraction held out of sample
 GATE_MIN_REGIME_WINDOWS = 2          # PF must hold across >=N non-overlapping windows
 GATE_REGIME_MIN_PROFIT_FACTOR = 1.0  # each window must at least not lose money
 DISCOVERY_LLM_MODEL = "sonnet"       # translate web strategies -> EXPR specs
+
+# --- Reflective post-mortem -------------------------------------------------
+# A once/day LLM pass over recently CLOSED trades that diagnoses failure
+# patterns and distills forward guidance (avoid / seek). The lessons are stored
+# in trade_lessons and injected into BOTH the web-discovery prompt and the
+# variant-proposal prompt the next morning, so generation is steered by what the
+# book actually learned instead of searching/breeding blind. Best-effort: any
+# failure just means no lessons that day; the trading run is never blocked.
+POSTMORTEM_ENABLED = True
+POSTMORTEM_RUN_SLOT = "2100"         # evening anchor: trades have settled, and
+                                     # lessons are ready for the 09:00 discovery
+POSTMORTEM_LLM_MODEL = "sonnet"      # diagnosis quality matters; subscription-billed
+POSTMORTEM_MIN_CLOSED = 3            # skip if fewer than N closed picks to learn from
+POSTMORTEM_LOOKBACK = 30             # analyze the most recent N closed picks
 # Test-max mode (the 20L book easily funds it): grow each channel's fleet toward
 # more competing parameter variants, capped at 6/channel -> up to 8*6 + NEWS = 49
 # variants. At ~2 small positions each that is ~full-book utilization; the

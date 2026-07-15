@@ -91,8 +91,10 @@ def _gate_and_register(conn, candidates, histories, snaps_cache, limit, date,
 
 
 def run_pipeline(conn, histories: dict, date: str, warnings: list,
-                 use_llm: bool = True) -> dict:
-    """Once/day: discover + breed + gate + register. Returns a summary dict."""
+                 use_llm: bool = True, lessons_text: str = "") -> dict:
+    """Once/day: discover + breed + gate + register. Returns a summary dict.
+
+    lessons_text (from the post-mortem) steers the web discoverer's search."""
     result = {"registered": [], "flagged": [], "rejected": 0,
               "web_candidates": 0, "offspring": 0, "skipped": None}
     if not config.DISCOVERY_ENABLED:
@@ -112,7 +114,7 @@ def run_pipeline(conn, histories: dict, date: str, warnings: list,
     # Phase 3 — web discovery (needs the LLM/CLI; skipped on --skip-news runs)
     candidates, flagged = ([], [])
     if use_llm:
-        candidates, flagged = discovery.discover(warnings)
+        candidates, flagged = discovery.discover(warnings, lessons_text=lessons_text)
     result["web_candidates"] = len(candidates)
     for f in flagged:
         db.insert_discovery_log(conn, _log_row(

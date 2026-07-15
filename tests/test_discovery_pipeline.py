@@ -22,7 +22,7 @@ def test_pipeline_registers_gated_candidate_and_flags(monkeypatch):
                         lambda spec, h, c=None, w=None:
                         (True, {"passed": True, "reason": "ok", "trades": 20,
                                 "oos_profit_factor": 1.8}))
-    monkeypatch.setattr(discovery, "discover", lambda warnings=None: (
+    monkeypatch.setattr(discovery, "discover", lambda warnings=None, lessons_text="": (
         [_good_candidate()],
         [{"name": "COT reversal", "needs_indicator": "COT positioning",
           "lane": "latest", "source_url": "", "rationale": "commercials"}]))
@@ -44,7 +44,7 @@ def test_rejected_candidate_is_logged_not_registered(monkeypatch):
                         (False, {"passed": False, "reason": "OOS PF 0.4 < 1.2",
                                  "trades": 15, "oos_profit_factor": 0.4}))
     monkeypatch.setattr(discovery, "discover",
-                        lambda warnings=None: ([_good_candidate()], []))
+                        lambda warnings=None, lessons_text="": ([_good_candidate()], []))
 
     res = discovery_pipeline.run_pipeline(conn, {}, "2026-07-12", [], use_llm=True)
     assert res["registered"] == [] and res["rejected"] >= 1
@@ -60,7 +60,7 @@ def test_web_throttle_caps_registrations(monkeypatch):
                         lambda spec, h, c=None, w=None: (True, {"passed": True}))
     many = [_good_candidate(f"c{i}", f"rsi > {50 + i} and close > sma20")
             for i in range(6)]
-    monkeypatch.setattr(discovery, "discover", lambda warnings=None: (many, []))
+    monkeypatch.setattr(discovery, "discover", lambda warnings=None, lessons_text="": (many, []))
     import config
     monkeypatch.setattr(config, "MIXER_MAX_NEW_PER_DAY", 0)   # isolate web lane
 
@@ -74,7 +74,7 @@ def test_once_per_day_guard(monkeypatch):
     monkeypatch.setattr(strategy_gate, "passes_gate",
                         lambda spec, h, c=None, w=None: (True, {"passed": True}))
     monkeypatch.setattr(discovery, "discover",
-                        lambda warnings=None: ([_good_candidate()], []))
+                        lambda warnings=None, lessons_text="": ([_good_candidate()], []))
     discovery_pipeline.run_pipeline(conn, {}, "2026-07-12", [], use_llm=True)
     res2 = discovery_pipeline.run_pipeline(conn, {}, "2026-07-12", [], use_llm=True)
     assert res2["skipped"] == "already ran today"
