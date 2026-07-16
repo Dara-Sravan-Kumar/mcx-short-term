@@ -503,7 +503,45 @@ def _num(df: pd.DataFrame, col: str) -> pd.Series:
     return pd.to_numeric(df[col], errors="coerce")
 
 
+def _fyers_connection() -> tuple[bool, str]:
+    """Read-only Fyers login status for the Summary banner. Mirrors EXACTLY the
+    condition data_providers.fyers._ensure_token uses to decide a run is live
+    (token cached AND issued today AND access_token present) — so this banner can
+    never disagree with the book's actual freeze behaviour. Pure display; it
+    reads the token file and changes no logic."""
+    from datetime import datetime
+
+    from dotenv import load_dotenv
+
+    from mcxbot.data_providers import fyers as _fy
+    # The dashboard launcher (run_dashboard.ps1) does NOT load .env, so
+    # FYERS_TOKEN_PATH would be unset here and token_cache_path() would fall
+    # back to the wrong local file. Load .env first (idempotent, never
+    # overrides already-set vars) so we resolve the SAME shared token the bot
+    # reads at run time.
+    load_dotenv(config.PROJECT_ROOT / ".env")
+    cache = _fy.load_token_cache()
+    today = datetime.now().strftime("%Y-%m-%d")
+    if cache and cache.get("access_token") and cache.get("issued") == today:
+        return True, f"token issued {cache['issued']}"
+    if cache and cache.get("access_token"):
+        return False, f"stale — last login {cache.get('issued') or '?'}"
+    return False, "no token cached"
+
+
+def _fyers_banner() -> None:
+    ok, detail = _fyers_connection()
+    if ok:
+        st.success(f"🟢 **Connected to Fyers** — {detail}. Runs book on real "
+                   "MCX data.")
+    else:
+        st.error(f"🔴 **Not connected to Fyers** — {detail}. Double-click the "
+                 "Desktop “MCXBot Fyers Login” shortcut; the paper book stays "
+                 "frozen (proxy runs don't book) until you log in.")
+
+
 def paper_summary() -> None:
+    _fyers_banner()
     st.subheader("Paper book — summary")
     book = db.get_paper_book(conn)
     eq = db.get_latest_equity_row(conn)
